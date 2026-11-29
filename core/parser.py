@@ -9,6 +9,7 @@ for scanned/image-based notices.
 from __future__ import annotations
 
 import logging
+import re
 from pathlib import Path
 from typing import Any, Dict, List, Union
 
@@ -18,6 +19,7 @@ logger = logging.getLogger(__name__)
 
 MIN_DIGITAL_CHARS = 50
 OCR_DPI = 300
+_GARBLED_CHARS_RE = re.compile(r"[@€£¢®±¥§«»`~]")
 
 _ocr_engine = None
 
@@ -78,7 +80,8 @@ def parse_pdf(pdf_path: Union[str, Path]) -> List[Dict[str, Any]]:
             try:
                 page = doc[idx]
                 raw_text = (page.get_text("text") or "").strip()
-                if len(raw_text) < MIN_DIGITAL_CHARS:
+                has_garbled_layer = len(_GARBLED_CHARS_RE.findall(raw_text[:600])) >= 5
+                if len(raw_text) < MIN_DIGITAL_CHARS or has_garbled_layer:
                     ocr_text = _ocr_page(page)
                     text = ocr_text if ocr_text else raw_text
                     mode = "scanned"

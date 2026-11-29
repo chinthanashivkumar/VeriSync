@@ -171,3 +171,49 @@ def test_chunker_groups_table_rows_into_compact_chunks():
     for row in rows:
         assert row in chunks[0]["text"]
 
+
+def test_metadata_ocr_edge_cases_from_verified_circulars():
+    # 1) Ref.No/ prefix + OCR 'S' in trailing digits + split year/day-month
+    text_1508 = (
+        "2026\n"
+        "Date:\n"
+        "Ref.No/VTU/Exam/QPDS/CW(1)/2025-2026/1S08\n"
+        "10 JAN\n"
+        "CIRCULAR\n"
+    )
+    m1 = extract_metadata(text_1508)
+    assert m1["circular_no"] == "VTU/Exam/QPDS/CW(1)/2025-2026/1508"
+    assert m1["date"] == "2026-01-10"
+
+    # 2) Dot after day ("10.AUG 2026") + spaced trailing digits ("78 1")
+    text_781 = (
+        "Ref. No.VTU/BGM/Reg(E)/PS/Circular/2026-2027/ 78 1\n"
+        "Date:\n"
+        "10.AUG 2026\n"
+        "CIRCULAR\n"
+    )
+    m2 = extract_metadata(text_781)
+    assert m2["circular_no"] == "VTU/BGM/Reg(E)/PS/Circular/2026-2027/781"
+    assert m2["date"] == "2026-08-10"
+
+    # 3) Spaced day ("2 2 AUG 2026") on next line must NOT merge into /870
+    text_870 = (
+        "Date:\n"
+        "Ref.No/VTU/Exam/QPDS/CW(1)/2026-2027/870\n"
+        "2 2 AUG 2026\n"
+        "CIRCULAR\n"
+    )
+    m3 = extract_metadata(text_870)
+    assert m3["circular_no"] == "VTU/Exam/QPDS/CW(1)/2026-2027/870"
+    assert m3["date"] == "2026-08-22"
+
+    # 4) Space in segment ("June-July 26") + OCR 'O' in "1O42"
+    text_1042 = (
+        "Ref. No.VTU/BGM/Reg(E)/PS/June-July 26/2025-2026/ 1O42\n"
+        "Date:\n"
+        "2 3 SEP 2026\n"
+    )
+    m4 = extract_metadata(text_1042)
+    assert m4["circular_no"] == "VTU/BGM/Reg(E)/PS/June-July 26/2025-2026/1042"
+    assert m4["date"] == "2026-09-23"
+
