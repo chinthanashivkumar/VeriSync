@@ -27,20 +27,22 @@ _MONTHS = {
 }
 
 _CIRCULAR_RE = re.compile(
-    r"(?:Ref\.?\s*(?:No\.?)?|No\.?)?\s*"
-    r"(VTU\s*/\s*[A-Za-z0-9()._-]+(?:\s*/\s*[A-Za-z0-9()._-]+){1,8})",
+    r"(?:Ref\.?\s*(?:No\.?)?[\s/:.-]*|No\.?[\s/:.-]*)?"
+    r"(VTU\s*/\s*[A-Za-z0-9()._-]+(?:\s*/\s*[A-Za-z0-9()._-]+(?:[ \t]+[0-9]{1,4})*){1,8})",
     re.IGNORECASE,
 )
 
 _REFNO_FALLBACK_RE = re.compile(
-    r"Ref\.?\s*No\.?\s*[:\-]?\s*"
+    r"Ref\.?\s*No\.?\s*[:\-/]?\s*"
     r"([A-Za-z0-9()._-]+(?:\s*/\s*[A-Za-z0-9()._-]+){2,8})",
     re.IGNORECASE,
 )
 
+_DIGIT_OCR_MAP = str.maketrans({"S": "5", "O": "0", "I": "1", "l": "1", "Z": "2"})
+
 
 def _normalize_circular_no(raw: str) -> Optional[str]:
-    """Normalize OCR whitespace, missing slashes, and trailing punctuation in a VTU circular number."""
+    """Normalize OCR whitespace, missing slashes, and trailing digits in a VTU circular number."""
     val = re.sub(r"\s*/\s*", "/", raw).strip(" .,:;/")
     val = re.sub(r"/{2,}", "/", val)
     # Fix leading OCR case noise on VTU prefix
@@ -48,6 +50,16 @@ def _normalize_circular_no(raw: str) -> Optional[str]:
     # Restore missing slash between academic year and trailing digits (e.g., 2026-2027380 -> 2026-2027/380)
     val = re.sub(r"(20\d{2}-20\d{2})(\d{1,5})\b", r"\1/\2", val)
     val = re.sub(r"(20\d{2}-(?!20)\d{2})(\d{1,5})\b", r"\1/\2", val)
+
+    # Clean up spaces and OCR digit lookalikes in the trailing circular ID segment
+    parts = val.split("/")
+    if len(parts) >= 3:
+        tail = re.sub(r"\s+", "", parts[-1])
+        if len(tail) >= 2 and re.fullmatch(r"[0-9SOIlZ]+", tail) and re.search(r"[0-9]", tail):
+            tail = tail.translate(_DIGIT_OCR_MAP)
+        parts[-1] = tail
+        val = "/".join(parts)
+
     # Reject bare dates or URLs
     if not val or "http" in val.lower() or re.match(r"^\d{1,2}/\d{1,2}/\d{2,4}$", val):
         return None
@@ -56,8 +68,12 @@ def _normalize_circular_no(raw: str) -> Optional[str]:
 
 def _parse_date_from_chunk(chunk: str) -> Optional[str]:
     """Parse a single date string into ISO YYYY-MM-DD, or return None."""
+    # Collapse spaced single digits before month/year (e.g. "2 2 AUG 2026" -> "22 AUG 2026", "- 4 NOV" -> "4 NOV")
+    cleaned = re.sub(r"(?<!\d)(\d)\s+(\d)\s+(?=[A-Za-z]{3,9}\b)", r"\1\2 ", chunk)
+    cleaned = re.sub(r"(?:^|[:\-\s])[-]\s*(\d{1,2}\s+[A-Za-z]{3,9})", r" \1", cleaned)
+
     # DD.MM.YYYY | DD-MM-YYYY | DD/MM/YYYY | DD-MM-YY
-    m = re.search(r"\b(\d{1,2})[./-](\d{1,2})[./-](\d{2,4})\b", chunk)
+    m = re.search(r"\b(\d{1,2})[./-](\d{1,2})[./-](\d{2,4})\b", cleaned)
     if m:
         day, month, year = int(m.group(1)), int(m.group(2)), int(m.group(3))
         if year < 100:
@@ -65,10 +81,10 @@ def _parse_date_from_chunk(chunk: str) -> Optional[str]:
         if 1 <= month <= 12 and 1 <= day <= 31 and 2020 <= year <= 2030:
             return f"{year:04d}-{month:02d}-{day:02d}"
 
-    # DD Month YYYY (e.g., 18 AUG 2026, 18th August, 2026)
+    # DD Month YYYY (e.g., 18 AUG 2026, 10.AUG 2026, 18th August, 2026)
     m = re.search(
-        r"\b(\d{1,2})(?:st|nd|rd|th)?[\s,]+([A-Za-z]{3,9})[\s,]+(20\d{2})\b",
-        chunk,
+        r"\b(\d{1,2})(?:st|nd|rd|th)?[.\s,]+([A-Za-z]{3,9})[.\s,]+(20\d{2})\b",
+        cleaned,
         re.IGNORECASE,
     )
     if m:
@@ -80,8 +96,8 @@ def _parse_date_from_chunk(chunk: str) -> Optional[str]:
 
     # Month DD, YYYY (e.g., AUG 18, 2026)
     m = re.search(
-        r"\b([A-Za-z]{3,9})[\s,]+(\d{1,2})(?:st|nd|rd|th)?[\s,]+(20\d{2})\b",
-        chunk,
+        r"\b([A-Za-z]{3,9})[.\s,]+(\d{1,2})(?:st|nd|rd|th)?[.\s,]+(20\d{2})\b",
+        cleaned,
         re.IGNORECASE,
     )
     if m:
@@ -97,21 +113,43 @@ def _parse_date_from_chunk(chunk: str) -> Optional[str]:
 def _extract_issue_date(page1_text: str) -> Optional[str]:
     """
     Prefer dates immediately following Date:/Dated:/Dt. labels on Page 1
-    (including when the date wraps onto the next line in OCR output).
+    (including when OCR splits the date across nearby lines).
     Fall back to standalone header dates in the top 15 lines if no label exists.
     """
-    labeled = re.findall(
-        r"(?:Date|Dated|Dt\.?)\s*[:\-]?\s*([^\n]{0,40}(?:\n[^\n]{1,40})?)",
-        page1_text,
-        re.IGNORECASE,
-    )
-    for chunk in labeled:
-        parsed = _parse_date_from_chunk(chunk)
-        if parsed:
-            return parsed
+    lines = page1_text.splitlines()
+    for idx, line in enumerate(lines[:25]):
+        if re.search(r"\b(?:Date|Dated|Dt\.?)\s*[:\-]?", line, re.IGNORECASE):
+            after_label = re.sub(r"^.*?\b(?:Date|Dated|Dt\.?)\s*[:\-]?\s*", "", line, flags=re.IGNORECASE)
+            # Check same line first before looking at following lines
+            parsed = _parse_date_from_chunk(after_label)
+            if parsed:
+                return parsed
+
+            # Check up to 3 following lines (stopping before Sub:/Ref:)
+            follow = []
+            for nxt in lines[idx + 1 : idx + 4]:
+                if re.match(r"^\s*(?:Sub(?:ject)?|Ref(?:erence)?)\s*[:\-]", nxt, re.IGNORECASE):
+                    break
+                follow.append(nxt)
+            if follow:
+                parsed = _parse_date_from_chunk("\n".join(follow))
+                if parsed:
+                    return parsed
+
+            # Handle split "2026" above/near Date: and "10 JAN" / "- 4 NOV" below Date:
+            near = "\n".join(lines[max(0, idx - 2) : idx + 4])
+            near_clean = re.sub(r"(?<!\d)(\d)\s+(\d)\s+(?=[A-Za-z]{3,9}\b)", r"\1\2 ", near)
+            dm = re.search(r"\b(\d{1,2})(?:st|nd|rd|th)?[.\s,]+([A-Za-z]{3,9})\b", near_clean, re.IGNORECASE)
+            ym = re.search(r"(?<!\d[-/])(202[0-9])(?![-/]\d)", near_clean)
+            if dm and ym:
+                day = int(dm.group(1))
+                month = _MONTHS.get(dm.group(2).lower())
+                year = int(ym.group(1))
+                if month and 1 <= day <= 31:
+                    return f"{year:04d}-{month:02d}-{day:02d}"
 
     # Fallback: scan standalone dates in the top 15 lines (before Sub:/Subject: if present)
-    top_lines = "\n".join(page1_text.splitlines()[:15])
+    top_lines = "\n".join(lines[:15])
     sub_match = re.search(r"\bSub(?:ject)?\s*[:\-]", top_lines, re.IGNORECASE)
     header = top_lines[: sub_match.start()] if sub_match else top_lines
     return _parse_date_from_chunk(header)
@@ -127,10 +165,12 @@ def _extract_circular_no(page1_text: str) -> Optional[str]:
         header_lines.append(line)
     header_text = "\n".join(header_lines)
 
-    # Unwrap line-broken VTU reference numbers (e.g., ".../2\n026-2027/1238" or ".../\n380")
+    # Unwrap line-broken VTU reference numbers ONLY when incomplete (ends with / or /-partial-year)
+    # and the next line is not a date or heading.
     header_text = re.sub(
         r"(VTU[^\n]{0,80}?(?:/\d{0,3}|-))\s*\n\s*"
         r"(?!(?:Date|Dated|Dt|Sub|Subject|Ref|Reference|To|CIRCULAR|NOTIFICATION)\b)"
+        r"(?!\d{1,2}(?:\s+\d)?\s+(?:JAN|FEB|MAR|APR|MAY|JUN|JUL|AUG|SEP|OCT|NOV|DEC)\b)"
         r"([A-Za-z0-9()._-]+(?:/[A-Za-z0-9()._-]+)*)",
         lambda m: m.group(1) + m.group(2),
         header_text,
