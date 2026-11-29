@@ -16,13 +16,38 @@ st.write(
     "Paste forwarded VTU circular text or WhatsApp message below to verify its authenticity against official circulars."
 )
 
+# Manage input in session_state for example buttons
+if "notice_text" not in st.session_state:
+    st.session_state["notice_text"] = (
+        "VTU Notification: 3rd sem examinations scheduled from 5th Dec are postponed to 12th Dec 2026."
+    )
+
+# Three example buttons
+st.write("Or try an example notice:")
+col_ex1, col_ex2, col_ex3 = st.columns(3)
+with col_ex1:
+    if st.button("Example: Real Notice"):
+        st.session_state["notice_text"] = (
+            "VTU Circular Ref. No. VTU/BGM/Reg(E)/PS/Circular/2026-2027/781 dated 10.08.2026 "
+            "regarding application for various documents issued from Examination Section."
+        )
+with col_ex2:
+    if st.button("Example: Changed Date"):
+        st.session_state["notice_text"] = (
+            "VTU Notification: Exams under VTU/Exam/QPDS/CW(1)/2026-2027/870 originally scheduled "
+            "for 22.08.2026 are postponed to 15.12.2026."
+        )
+with col_ex3:
+    if st.button("Example: Made-up Notice"):
+        st.session_state["notice_text"] = (
+            "URGENT VTU NOTICE: All engineering semester examinations are cancelled and all students "
+            "are auto-promoted! Circular ABC-123 dated 01.01.1980."
+        )
+
 # Text area input
-default_sample = (
-    "VTU Notification: 3rd sem examinations scheduled from 5th Dec are postponed to 12th Dec 2026."
-)
 message = st.text_area(
     "Forwarded Notice Text:",
-    value=default_sample,
+    value=st.session_state["notice_text"],
     height=150,
     help="Paste the full text of the forwarded notice or circular excerpt.",
 )
@@ -34,7 +59,11 @@ if st.button("Verify Notice", type="primary"):
         with st.spinner("Analyzing notice and checking evidence..."):
             result = verify_notice(message)
 
-        verdict = result["verdict"]
+        # Visible error message if pipeline recorded an error
+        if "error" in result and result["error"]:
+            st.error(f"⚠️ Pipeline Error: {result['error']}")
+
+        verdict = result.get("verdict", "Unverified")
 
         # Green/red/yellow status box
         if verdict == "Verified":
@@ -43,6 +72,9 @@ if st.button("Verify Notice", type="primary"):
             st.error("### Verdict: CONTRADICTED\nOfficial circular contradicts the claim in this notice.")
         else:
             st.warning("### Verdict: UNVERIFIED\nNo official circular found to confirm this claim, or suspicious elements detected.")
+
+        # Caption required by guidelines
+        st.caption("Unverified does not mean fake.")
 
         # Forgery Flags
         flags = result.get("flags", [])
@@ -71,3 +103,17 @@ if st.button("Verify Notice", type="primary"):
             st.markdown(f"**Official Clause Cited:**\n> {clause}")
         else:
             st.write("No matching official clause cited.")
+
+        # Expander showing retrieved hits
+        hits = result.get("hits", [])
+        with st.expander(f"🔍 Retrieved Evidence Hits ({len(hits)})"):
+            if hits:
+                for idx, hit in enumerate(hits, 1):
+                    score = hit.get("score")
+                    score_str = f"{score:.3f}" if isinstance(score, (int, float)) else str(score or "N/A")
+                    st.markdown(
+                        f"**Hit {idx}** (Score: `{score_str}`) | File: `{hit.get('file', 'N/A')}` | Page: `{hit.get('page', 'N/A')}`"
+                    )
+                    st.text(hit.get("text", "")[:300] + ("..." if len(hit.get("text", "")) > 300 else ""))
+            else:
+                st.write("No retrieved hits found.")
