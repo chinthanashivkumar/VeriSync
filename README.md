@@ -23,7 +23,10 @@ Every module follows these agreed shapes:
 
 | Function | Signature | Return Value Shape |
 |---|---|---|
-| `extract_claim` | `(message: str) -> dict` | `{"event", "exam", "new_date", "circular_no", "issuer"}` (None if missing) |
+| `parse_pdf` | `(pdf_path: str \| Path) -> list[dict]` | `[{"file", "page", "text", "mode"}]` |
+| `extract_metadata` | `(pages: list[dict] \| str) -> dict` | `{"circular_no", "date", "subject", "refs", "linked_to"}` |
+| `chunk_document` | `(pages: list, metadata=None, file_name=None, max_chars=1000) -> list[dict]` | `[{"text", "file", "page", "circular_no", "date", "subject"}]` (flat) |
+| `extract_claim` | `(message: str) -> dict` | `{"event", "exam", "new_date", "notice_date", "circular_no", "issuer"}` (None if missing; `notice_date` is ISO date printed on notice) |
 | `search` | `(text: str, k: int = 5) -> list[dict]` | `[{"text", "circular_no", "date", "file", "page", "score"}]` |
 | `verify` | `(claim: dict, hits: list) -> dict` | `{"result": "supports" \| "contradicts" \| "not_found", "circular_no", "file", "page", "clause"}` |
 | `check_forgery` | `(claim: dict, known_numbers=None) -> list[dict]` | `[{"rule", "severity": "hard" \| "soft", "detail"}]` |
