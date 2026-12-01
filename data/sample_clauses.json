@@ -1,0 +1,58 @@
+[
+    {
+        "text": "The 3rd semester BE exams are rescheduled to 5 December 2026.",
+        "circular_no": "SAMPLE/EXAM/101",
+        "date": "2026-11-10",
+        "file": "sample_101.pdf",
+        "page": 1
+    },
+    {
+        "text": "The last date to pay the examination fee without fine is 20 November 2026.",
+        "circular_no": "SAMPLE/EXAM/095",
+        "date": "2026-11-01",
+        "file": "sample_095.pdf",
+        "page": 2
+    },
+    {
+        "text": "The 5th semester practical examinations will be held from 12 to 18 December 2026.",
+        "circular_no": "SAMPLE/EXAM/102",
+        "date": "2026-11-12",
+        "file": "sample_102.pdf",
+        "page": 1
+    },
+    {
+        "text": "The university will remain closed on 1 November 2026 on account of Kannada Rajyotsava.",
+        "circular_no": "SAMPLE/HOL/030",
+        "date": "2026-10-25",
+        "file": "sample_030.pdf",
+        "page": 1
+    },
+    {
+        "text": "Students must submit the internal assessment marks before 30 November 2026.",
+        "circular_no": "SAMPLE/IA/044",
+        "date": "2026-11-05",
+        "file": "sample_044.pdf",
+        "page": 1
+    },
+    {
+        "text": "The revised timetable for 1st semester exams supersedes the earlier timetable.",
+        "circular_no": "SAMPLE/EXAM/110",
+        "date": "2026-11-18",
+        "file": "sample_110.pdf",
+        "page": 3
+    },
+    {
+        "text": "Re-valuation applications can be submitted online till 10 December 2026.",
+        "circular_no": "SAMPLE/RES/060",
+        "date": "2026-11-15",
+        "file": "sample_060.pdf",
+        "page": 1
+    },
+    {
+        "text": "The 7th semester project viva-voce will be conducted in January 2027.",
+        "circular_no": "SAMPLE/PRJ/021",
+        "date": "2026-11-08",
+        "file": "sample_021.pdf",
+        "page": 2
+    }
+]
