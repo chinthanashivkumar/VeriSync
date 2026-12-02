@@ -28,7 +28,7 @@ _MONTHS = {
 
 _CIRCULAR_RE = re.compile(
     r"(?:Ref\.?\s*(?:No\.?)?[\s/:.-]*|No\.?[\s/:.-]*)?"
-    r"(VTU\s*/\s*[A-Za-z0-9()._-]+(?:\s*/\s*[A-Za-z0-9()._-]+(?:[ \t]+[0-9]{1,4})*){1,8})",
+    r"(VTU\s*/\s*[A-Za-z0-9()._-]+(?:\s*/\s*[A-Za-z0-9()._-]+(?:[ \t]+(?!(?:202[4-9]|Date|Dated|Dt)\b)[0-9SOIlZBgb|]{1,4})*){1,8})",
     re.IGNORECASE,
 )
 
@@ -38,7 +38,14 @@ _REFNO_FALLBACK_RE = re.compile(
     re.IGNORECASE,
 )
 
-_DIGIT_OCR_MAP = str.maketrans({"S": "5", "O": "0", "I": "1", "l": "1", "Z": "2"})
+_DIGIT_OCR_MAP = str.maketrans({
+    "O": "0", "o": "0",
+    "I": "1", "l": "1", "|": "1",
+    "Z": "2", "z": "2",
+    "S": "5", "s": "5",
+    "G": "6", "b": "6",
+    "B": "8",
+})
 
 
 def _normalize_circular_no(raw: str) -> Optional[str]:
@@ -51,12 +58,17 @@ def _normalize_circular_no(raw: str) -> Optional[str]:
     val = re.sub(r"(20\d{2}-20\d{2})(\d{1,5})\b", r"\1/\2", val)
     val = re.sub(r"(20\d{2}-(?!20)\d{2})(\d{1,5})\b", r"\1/\2", val)
 
-    # Clean up spaces and OCR digit lookalikes in the trailing circular ID segment
+    # Clean up spaces and OCR digit lookalikes across the entire trailing serial token
     parts = val.split("/")
     if len(parts) >= 3:
         tail = re.sub(r"\s+", "", parts[-1])
-        if len(tail) >= 2 and re.fullmatch(r"[0-9SOIlZ]+", tail) and re.search(r"[0-9]", tail):
-            tail = tail.translate(_DIGIT_OCR_MAP)
+        tail = re.sub(r"(?<=\d)(?:Date|Dated|Dt)[A-Za-z]*$", "", tail, flags=re.IGNORECASE)
+        if len(tail) >= 2 and re.fullmatch(r"[0-9OoIl|ZzSsGbB]+", tail):
+            translated = tail.translate(_DIGIT_OCR_MAP)
+            has_digit = bool(re.search(r"[0-9]", tail))
+            after_acad_year = bool(re.fullmatch(r"20\d{2}-(?:20)?\d{2}", parts[-2]))
+            if translated.isdigit() and (has_digit or after_acad_year):
+                tail = re.sub(r"^(\d{1,4})202[4-9]$", r"\1", translated)
         parts[-1] = tail
         val = "/".join(parts)
 
@@ -68,8 +80,31 @@ def _normalize_circular_no(raw: str) -> Optional[str]:
 
 def _parse_date_from_chunk(chunk: str) -> Optional[str]:
     """Parse a single date string into ISO YYYY-MM-DD, or return None."""
+    # Fix OCR lookalikes in numeric date tokens (e.g., "1O.08.2026", "1O.AUG 2026", "ZOZ6")
+    cleaned = re.sub(
+        r"\b([0-9OIl]{1,2})([./-])([0-9OIl]{1,2})\2([2Z][0O][2Z][0-9OIl])\b",
+        lambda m: (
+            m.group(1).translate(_DIGIT_OCR_MAP)
+            + m.group(2)
+            + m.group(3).translate(_DIGIT_OCR_MAP)
+            + m.group(2)
+            + m.group(4).translate(_DIGIT_OCR_MAP)
+        ),
+        chunk,
+    )
+    cleaned = re.sub(
+        r"\b([0-3OIl]{1,2})(?=(?:st|nd|rd|th)?[.\s,]+[A-Za-z]{3,9}\b)",
+        lambda m: m.group(1).translate(_DIGIT_OCR_MAP),
+        cleaned,
+        flags=re.IGNORECASE,
+    )
+    cleaned = re.sub(
+        r"\b[2Z][0O][2Z][0-9OIl]\b",
+        lambda m: m.group(0).translate(_DIGIT_OCR_MAP),
+        cleaned,
+    )
     # Collapse spaced single digits before month/year (e.g. "2 2 AUG 2026" -> "22 AUG 2026", "- 4 NOV" -> "4 NOV")
-    cleaned = re.sub(r"(?<!\d)(\d)\s+(\d)\s+(?=[A-Za-z]{3,9}\b)", r"\1\2 ", chunk)
+    cleaned = re.sub(r"(?<!\d)(\d)\s+(\d)\s+(?=[A-Za-z]{3,9}\b)", r"\1\2 ", cleaned)
     cleaned = re.sub(r"(?:^|[:\-\s])[-]\s*(\d{1,2}\s+[A-Za-z]{3,9})", r" \1", cleaned)
 
     # DD.MM.YYYY | DD-MM-YYYY | DD/MM/YYYY | DD-MM-YY
@@ -168,7 +203,7 @@ def _extract_circular_no(page1_text: str) -> Optional[str]:
     # Unwrap line-broken VTU reference numbers ONLY when incomplete (ends with / or /-partial-year)
     # and the next line is not a date or heading.
     header_text = re.sub(
-        r"(VTU[^\n]{0,80}?(?:/\d{0,3}|-))\s*\n\s*"
+        r"(VTU[^\n]{0,80}?(?:/[\d ]{0,5}|-))\s*\n\s*"
         r"(?!(?:Date|Dated|Dt|Sub|Subject|Ref|Reference|To|CIRCULAR|NOTIFICATION)\b)"
         r"(?!\d{1,2}(?:\s+\d)?\s+(?:JAN|FEB|MAR|APR|MAY|JUN|JUL|AUG|SEP|OCT|NOV|DEC)\b)"
         r"([A-Za-z0-9()._-]+(?:/[A-Za-z0-9()._-]+)*)",
