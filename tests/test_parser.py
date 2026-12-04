@@ -217,3 +217,55 @@ def test_metadata_ocr_edge_cases_from_verified_circulars():
     assert m4["circular_no"] == "VTU/BGM/Reg(E)/PS/June-July 26/2025-2026/1042"
     assert m4["date"] == "2026-09-23"
 
+
+def test_metadata_cross_laptop_ocr_serial_and_date_variants():
+    assert extract_metadata("VTU/BGM/Reg(E)/PS/letters/2026-2027/12 83")["circular_no"] == "VTU/BGM/Reg(E)/PS/letters/2026-2027/1283"
+    assert extract_metadata("VTU/BGM/Reg(E)/PS/letters/2026-2027/12\n83")["circular_no"] == "VTU/BGM/Reg(E)/PS/letters/2026-2027/1283"
+    assert extract_metadata("VTU/BGM/Reg(E)/PS/letters/2026-2027/1 2 B3")["circular_no"] == "VTU/BGM/Reg(E)/PS/letters/2026-2027/1283"
+    assert extract_metadata("VTU/Exam/QPDS/CW(1)/2025-2026/\n1508")["circular_no"] == "VTU/Exam/QPDS/CW(1)/2025-2026/1508"
+    assert extract_metadata("VTU/Exam/QPDS/CW(1)/2025-2026/ IS0B")["circular_no"] == "VTU/Exam/QPDS/CW(1)/2025-2026/1508"
+    assert extract_metadata("Date:\n10. AUG 2026")["date"] == "2026-08-10"
+    assert extract_metadata("Date: 1O.08.2026")["date"] == "2026-08-10"
+
+
+def test_parse_pdf_caches_ocr_across_repeated_calls(tmp_path: Path, monkeypatch):
+    import core.parser as parser_mod
+
+    monkeypatch.setattr(parser_mod, "OCR_CACHE_DIR", tmp_path / ".ocr_cache")
+    parser_mod._MEMORY_CACHE.clear()
+
+    pdf_path = tmp_path / "cached_scanned.pdf"
+    doc = fitz.open()
+    doc.new_page()
+    doc.save(pdf_path)
+    doc.close()
+
+    calls = {"count": 0}
+
+    def fake_ocr(page):
+        calls["count"] += 1
+        return "VTU/Exam/QPDS/CW(1)/2025-2026/1508\nDate: 10 JAN 2026"
+
+    monkeypatch.setattr(parser_mod, "_ocr_page", fake_ocr)
+
+    first = parser_mod.parse_pdf(pdf_path)
+    assert calls["count"] == 1
+    assert len(first) == 1
+
+    # Second call hits in-memory cache
+    second = parser_mod.parse_pdf(pdf_path)
+    assert calls["count"] == 1
+    assert second == first
+
+    # Clearing in-memory cache should still hit disk cache without calling OCR again
+    parser_mod._MEMORY_CACHE.clear()
+    third = parser_mod.parse_pdf(pdf_path)
+    assert calls["count"] == 1
+    assert third == first
+
+
+def test_metadata_stops_before_adjacent_date_label_or_year():
+    assert extract_metadata("VTU/BGM/Reg(E)/PS/2025-2026/1643Datei")["circular_no"] == "VTU/BGM/Reg(E)/PS/2025-2026/1643"
+    assert extract_metadata("VTU/BGM/Reg(E)/PS/2025-2026/83   2026")["circular_no"] == "VTU/BGM/Reg(E)/PS/2025-2026/83"
+    assert extract_metadata("VTU/BGM/Reg(E)/PS/2025-2026/832026")["circular_no"] == "VTU/BGM/Reg(E)/PS/2025-2026/83"
+
