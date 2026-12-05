@@ -28,7 +28,7 @@ _MONTHS = {
 
 _CIRCULAR_RE = re.compile(
     r"(?:Ref\.?\s*(?:No\.?)?[\s/:.-]*|No\.?[\s/:.-]*)?"
-    r"(VTU\s*/\s*[A-Za-z0-9()._-]+(?:\s*/\s*[A-Za-z0-9()._-]+(?:[ \t]+(?!(?:202[4-9]|Date|Dated|Dt)\b)[0-9SOIlZBgb|]{1,4})*){1,8})",
+    r"(VTU\s*/\s*[A-Za-z0-9()._-]+(?:\s*/\s*[A-Za-z0-9()._-]+(?:[ \t]+(?!(?:202[4-9]|Date|Dated|Dt)\b)[0-9SOIlZBgbQqD|]{1,4})*){1,8})",
     re.IGNORECASE,
 )
 
@@ -40,12 +40,58 @@ _REFNO_FALLBACK_RE = re.compile(
 
 _DIGIT_OCR_MAP = str.maketrans({
     "O": "0", "o": "0",
-    "I": "1", "l": "1", "|": "1",
+    "Q": "0", "q": "0", "D": "0",
+    "I": "1", "l": "1", "L": "1", "|": "1", "!": "1",
     "Z": "2", "z": "2",
     "S": "5", "s": "5",
     "G": "6", "b": "6",
     "B": "8",
 })
+
+_VTU_WITH_YEAR_RE = re.compile(
+    r"(?:Ref\.?\s*(?:No\.?)?[\s/:.-]*|No\.?[\s/:.-]*)?"
+    r"(VTU\s*/\s*(?:[^\n/]+/){1,6}?20\d{2}-(?:20\d{2}|\d{2}))"
+    r"(?:/([ \t]*\n?[ \t]*[^\n]{0,25}(?:\n[ \t]*(?!(?:Date|Dated|Dt|Sub|Subject|Ref|Reference|To|CIRCULAR|NOTIFICATION)\b)"
+    r"(?!\d{1,2}(?:[.\s]+\d)?[.\s]+(?:JAN|FEB|MAR|APR|MAY|JUN|JUL|AUG|SEP|OCT|NOV|DEC)\b)[0-9OoQqDIlL|!ZzSsGbB() \-]{1,10})?))?",
+    re.IGNORECASE,
+)
+
+_HARD_BOUNDARY_RE = re.compile(
+    r"(?:"
+    r"Date(?:d)?|Dt\.?|"
+    r"Sub(?:ject)?|Ref(?:erence)?|CIRCULAR|NOTIFICATION|"
+    r"(?<!\d)202[4-9](?!\d)|"
+    r"\b\d{1,2}(?:[.\s]+\d)?[.\s]+(?:JAN|FEB|MAR|APR|MAY|JUN|JUL|AUG|SEP|OCT|NOV|DEC)\b|"
+    r"\n\s*\n"
+    r")",
+    re.IGNORECASE,
+)
+
+
+_SERIAL_EXTRA_MAP = str.maketrans({
+    "&": "0",
+    "/": "1",
+})
+
+
+def _normalize_serial_token(raw_tail: str) -> Optional[str]:
+    """
+    Stage 2: Cut raw trailing serial at hard boundaries, strip stray
+    parentheses/hyphens, normalize OCR digit lookalikes across the entire
+    token, and validate digits.
+    """
+    if not raw_tail:
+        return None
+    cut = _HARD_BOUNDARY_RE.split(raw_tail, maxsplit=1)[0]
+    compact = re.sub(r"[\s()\[\]\-]+", "", cut).strip(" .,:;/")
+    if not compact or re.fullmatch(r"\d{1,2}/\d{1,2}/\d{2,4}", compact):
+        return None
+    if re.fullmatch(r"[0-9OoQqDIlL|!/&ZzSsGbB]+", compact):
+        translated = compact.translate(_DIGIT_OCR_MAP).translate(_SERIAL_EXTRA_MAP)
+        has_digit = bool(re.search(r"[0-9]", compact))
+        if translated.isdigit() and (has_digit or len(translated) >= 3):
+            return re.sub(r"^(\d{1,4})202[4-9]$", r"\1", translated)
+    return None
 
 
 def _normalize_circular_no(raw: str) -> Optional[str]:
@@ -54,22 +100,31 @@ def _normalize_circular_no(raw: str) -> Optional[str]:
     val = re.sub(r"/{2,}", "/", val)
     # Fix leading OCR case noise on VTU prefix
     val = re.sub(r"^vtu/", "VTU/", val, flags=re.IGNORECASE)
+    # Handle l or | immediately after academic year as a slash separator (e.g., 2026-2027l -> 2026-2027/)
+    val = re.sub(r"(20\d{2}-(?:20\d{2}|\d{2}))[l|]+(?=/|$|\s|\d)", r"\1/", val)
+    val = val.strip(" .,:;/")
     # Restore missing slash between academic year and trailing digits (e.g., 2026-2027380 -> 2026-2027/380)
     val = re.sub(r"(20\d{2}-20\d{2})(\d{1,5})\b", r"\1/\2", val)
     val = re.sub(r"(20\d{2}-(?!20)\d{2})(\d{1,5})\b", r"\1/\2", val)
 
-    # Clean up spaces and OCR digit lookalikes across the entire trailing serial token
+    # Clean up spaces, stray punctuation, and OCR digit lookalikes across the trailing serial token
     parts = val.split("/")
-    if len(parts) >= 3:
-        tail = re.sub(r"\s+", "", parts[-1])
+    if len(parts) >= 3 and not re.fullmatch(r"20\d{2}-(?:20\d{2}|\d{2})", parts[-1]):
+        tail = re.sub(r"[\s()\[\]\-]+", "", parts[-1])
         tail = re.sub(r"(?<=\d)(?:Date|Dated|Dt)[A-Za-z]*$", "", tail, flags=re.IGNORECASE)
-        if len(tail) >= 2 and re.fullmatch(r"[0-9OoIl|ZzSsGbB]+", tail):
-            translated = tail.translate(_DIGIT_OCR_MAP)
-            has_digit = bool(re.search(r"[0-9]", tail))
-            after_acad_year = bool(re.fullmatch(r"20\d{2}-(?:20)?\d{2}", parts[-2]))
-            if translated.isdigit() and (has_digit or after_acad_year):
-                tail = re.sub(r"^(\d{1,4})202[4-9]$", r"\1", translated)
-        parts[-1] = tail
+        if re.fullmatch(r"date[da-z]*|dt\.?", tail, re.IGNORECASE):
+            parts.pop()
+        else:
+            if len(tail) >= 2 and re.fullmatch(r"[0-9OoQqDIlL|!ZzSsGbB]+", tail):
+                translated = tail.translate(_DIGIT_OCR_MAP)
+                has_digit = bool(re.search(r"[0-9]", tail))
+                after_acad_year = bool(re.fullmatch(r"20\d{2}-(?:20)?\d{2}", parts[-2]))
+                if translated.isdigit() and (has_digit or after_acad_year):
+                    tail = re.sub(r"^(\d{1,4})202[4-9]$", r"\1", translated)
+            if re.fullmatch(r"20\d{2}-(?:20\d{2}|\d{2})", parts[-2]) and re.search(r"[A-Za-z]", tail):
+                parts.pop()
+            else:
+                parts[-1] = tail
         val = "/".join(parts)
 
     # Reject bare dates or URLs
@@ -82,7 +137,7 @@ def _parse_date_from_chunk(chunk: str) -> Optional[str]:
     """Parse a single date string into ISO YYYY-MM-DD, or return None."""
     # Fix OCR lookalikes in numeric date tokens (e.g., "1O.08.2026", "1O.AUG 2026", "ZOZ6")
     cleaned = re.sub(
-        r"\b([0-9OIl]{1,2})([./-])([0-9OIl]{1,2})\2([2Z][0O][2Z][0-9OIl])\b",
+        r"\b([0-9OoQqDIl]{1,2})([./-])([0-9OoQqDIl]{1,2})\2([2Z][0O][2Z][0-9OIl])\b",
         lambda m: (
             m.group(1).translate(_DIGIT_OCR_MAP)
             + m.group(2)
@@ -93,7 +148,7 @@ def _parse_date_from_chunk(chunk: str) -> Optional[str]:
         chunk,
     )
     cleaned = re.sub(
-        r"\b([0-3OIl]{1,2})(?=(?:st|nd|rd|th)?[.\s,]+[A-Za-z]{3,9}\b)",
+        r"\b([0-9OoQqDIl]{1,2})(?=(?:st|nd|rd|th)?[.\s,]+[A-Za-z]{3,9}\b)",
         lambda m: m.group(1).translate(_DIGIT_OCR_MAP),
         cleaned,
         flags=re.IGNORECASE,
@@ -183,15 +238,33 @@ def _extract_issue_date(page1_text: str) -> Optional[str]:
                 if month and 1 <= day <= 31:
                     return f"{year:04d}-{month:02d}-{day:02d}"
 
-    # Fallback: scan standalone dates in the top 15 lines (before Sub:/Subject: if present)
+    # Fallback: scan the entire Page-1 header block (first 15 lines, before Sub:/Subject: if present)
     top_lines = "\n".join(lines[:15])
     sub_match = re.search(r"\bSub(?:ject)?\s*[:\-]", top_lines, re.IGNORECASE)
     header = top_lines[: sub_match.start()] if sub_match else top_lines
-    return _parse_date_from_chunk(header)
+    parsed = _parse_date_from_chunk(header)
+    if parsed:
+        return parsed
+
+    # Split year + day-month anywhere in the 15-line header (e.g. "2026" and "4 NOV" on separate lines)
+    header_clean = re.sub(r"(?<!\d)(\d)\s+(\d)\s+(?=[A-Za-z]{3,9}\b)", r"\1\2 ", header)
+    dm = re.search(r"\b(\d{1,2})(?:st|nd|rd|th)?[.\s,]+([A-Za-z]{3,9})\b", header_clean, re.IGNORECASE)
+    ym = re.search(r"(?<!\d[-/])(202[0-9])(?![-/]\d)", header_clean)
+    if dm and ym:
+        day = int(dm.group(1))
+        month = _MONTHS.get(dm.group(2).lower())
+        year = int(ym.group(1))
+        if month and 1 <= day <= 31:
+            return f"{year:04d}-{month:02d}-{day:02d}"
+    return None
 
 
 def _extract_circular_no(page1_text: str) -> Optional[str]:
-    """Extract the primary circular number from Page 1 header (excluding Ref: body lines)."""
+    """
+    Two-stage circular number extraction from Page 1 header (excluding Ref: body lines):
+    1. Capture up to academic year + raw trailing serial token up to hard boundaries.
+    2. Normalize OCR digit lookalikes and strip spaces/newlines before validating digits.
+    """
     lines = page1_text.splitlines()
     header_lines = []
     for line in lines[:25]:
@@ -199,6 +272,16 @@ def _extract_circular_no(page1_text: str) -> Optional[str]:
             continue
         header_lines.append(line)
     header_text = "\n".join(header_lines)
+
+    # Stage 1 + 2: Academic-year-anchored capture-then-normalize
+    ym = _VTU_WITH_YEAR_RE.search(header_text)
+    if ym:
+        prefix = _normalize_circular_no(ym.group(1))
+        if prefix:
+            serial = _normalize_serial_token(ym.group(2) or "")
+            if serial:
+                return f"{prefix}/{serial}"
+            # Fall through if no serial was matched (e.g. missing-slash 2026-2027380)
 
     # Unwrap line-broken VTU reference numbers ONLY when incomplete (ends with / or /-partial-year)
     # and the next line is not a date or heading.

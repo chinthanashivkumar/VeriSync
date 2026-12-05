@@ -269,3 +269,54 @@ def test_metadata_stops_before_adjacent_date_label_or_year():
     assert extract_metadata("VTU/BGM/Reg(E)/PS/2025-2026/83   2026")["circular_no"] == "VTU/BGM/Reg(E)/PS/2025-2026/83"
     assert extract_metadata("VTU/BGM/Reg(E)/PS/2025-2026/832026")["circular_no"] == "VTU/BGM/Reg(E)/PS/2025-2026/83"
 
+
+def test_metadata_verified_circulars_and_1q99_normalization():
+    # 2026-08_application_04.pdf
+    m_781 = extract_metadata("Ref. No.VTU/BGM/Reg(E)/PS/Circular/2026-2027/ 78 1\nDate:\n10.AUG 2026")
+    assert m_781["circular_no"] == "VTU/BGM/Reg(E)/PS/Circular/2026-2027/781"
+    assert m_781["date"] == "2026-08-10"
+
+    # 2026-11_application_02.pdf
+    m_1283 = extract_metadata("2026\nDate:\nRef. No.VTU/BGM/Reg(E)/PS/letters/2026-2027/ 1 2 83\n: - 4 NOV")
+    assert m_1283["circular_no"] == "VTU/BGM/Reg(E)/PS/letters/2026-2027/1283"
+    assert m_1283["date"] == "2026-11-04"
+
+    # 2026-01_timetable_03.pdf
+    m_1508 = extract_metadata("Date:\n2026\nRef.No/VTU/Exam/QPDS/CW(1)/2025-2026/1S08\n10 JAN")
+    assert m_1508["circular_no"] == "VTU/Exam/QPDS/CW(1)/2025-2026/1508"
+    assert m_1508["date"] == "2026-01-10"
+
+    # 2026-10_application_01.pdf (Q/q/D -> 0 in serials like 1Q99 -> 1099)
+    m_1099 = extract_metadata("Ref. No.VTU/BGM/Reg(E)/PS/letters/2026-2027/1Q99\nDate: 29-10-2026")
+    assert m_1099["circular_no"] == "VTU/BGM/Reg(E)/PS/letters/2026-2027/1099"
+    assert m_1099["date"] == "2026-10-29"
+    assert extract_metadata("VTU/BGM/Reg(E)/PS/letters/2026-2027/1q99")["circular_no"] == "VTU/BGM/Reg(E)/PS/letters/2026-2027/1099"
+    assert extract_metadata("VTU/BGM/Reg(E)/PS/letters/2026-2027/1D99")["circular_no"] == "VTU/BGM/Reg(E)/PS/letters/2026-2027/1099"
+
+
+def test_metadata_two_stage_pipeline_synthetic_cross_laptop():
+    # 781 with Date: separated from date value by multiple lines
+    t_781 = (
+        "Visvesvaraya Technological University\n"
+        "Date:\n"
+        "Registrar (Evaluation)\n"
+        "Ref. No.VTU/BGM/Reg(E)/PS/Circular/2026-2027/781\n"
+        "Phone: (0831) 2498131\n"
+        "10.AUG 2026\n"
+        "CIRCULAR\n"
+    )
+    assert extract_metadata(t_781)["circular_no"] == "VTU/BGM/Reg(E)/PS/Circular/2026-2027/781"
+    assert extract_metadata(t_781)["date"] == "2026-08-10"
+    assert extract_metadata(t_781.replace("10.AUG 2026", "1O.08.2026"))["date"] == "2026-08-10"
+
+    # 1283 split across newline or with B
+    assert extract_metadata("VTU/BGM/Reg(E)/PS/letters/2026-2027/12\n83")["circular_no"] == "VTU/BGM/Reg(E)/PS/letters/2026-2027/1283"
+    assert extract_metadata("VTU/BGM/Reg(E)/PS/letters/2026-2027/12 B3")["circular_no"] == "VTU/BGM/Reg(E)/PS/letters/2026-2027/1283"
+
+    # 1508 split after / or with IS0B
+    assert extract_metadata("VTU/Exam/QPDS/CW(1)/2025-2026/\n1508")["circular_no"] == "VTU/Exam/QPDS/CW(1)/2025-2026/1508"
+    assert extract_metadata("VTU/Exam/QPDS/CW(1)/2025-2026/ IS0B")["circular_no"] == "VTU/Exam/QPDS/CW(1)/2025-2026/1508"
+
+    # 1099 with Q
+    assert extract_metadata("VTU/BGM/Reg(E)/PS/letters/2026-2027/1Q99")["circular_no"] == "VTU/BGM/Reg(E)/PS/letters/2026-2027/1099"
+
