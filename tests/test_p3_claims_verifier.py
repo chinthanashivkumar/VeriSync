@@ -47,7 +47,7 @@ def test_llm_chat_json_uses_qwen_temp_zero_and_parses_json(monkeypatch):
     assert created_hosts == [(llm.OLLAMA_BASE_URL, 60.0)]
     assert len(dummy.calls) == 1
     call = dummy.calls[0]
-    assert call["model"] == "qwen2.5:7b-instruct"
+    assert call["model"] == llm.OLLAMA_MODEL
     assert call["format"] == "json"
     assert call["options"] == {"temperature": 0}
     assert call["messages"][0]["role"] == "system"
