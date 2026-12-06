@@ -56,12 +56,22 @@ if st.button("Verify Notice", type="primary"):
     if not message.strip():
         st.warning("Please paste or type a notice text first.")
     else:
-        with st.spinner("Analyzing notice and checking evidence..."):
-            result = verify_notice(message)
+        try:
+            with st.spinner("Analyzing notice and checking evidence..."):
+                result = verify_notice(message)
+        except Exception as exc:
+            result = {
+                "verdict": "Unverified",
+                "claim": {},
+                "evidence": {},
+                "flags": [],
+                "hits": [],
+                "error": f"Verification failed: {exc}",
+            }
 
         # Visible error message if pipeline recorded an error
-        if "error" in result and result["error"]:
-            st.error(f"⚠️ Pipeline Error: {result['error']}")
+        if "error" in result:
+            st.error(f"⚠️ Pipeline Error: {result['error'] or 'Unknown error'}")
 
         verdict = result.get("verdict", "Unverified")
 
