@@ -5,7 +5,8 @@ sentence-transformers
 chromadb
 rank_bm25
 langchain-text-splitters
-ollama
+ollama==0.6.5
+httpx==0.29.0
 streamlit
 numpy
 pytest
