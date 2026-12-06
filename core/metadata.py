@@ -209,6 +209,55 @@ def _mask_vtu_number(line: str) -> str:
     return re.sub(r"(?:Ref\.?\s*No\.?\s*)?VTU/[^\n]*", " ", line, flags=re.IGNORECASE)
 
 
+def _latest_cited_date(page1_text: str) -> Optional[str]:
+    """
+    Return the latest full ISO date (YYYY-MM-DD) cited in the reference/approval area
+    on Page 1, ignoring schedule tables and submission deadline lines.
+    """
+    seen_subject = False
+    in_ref_block = False
+    cited_dates: List[str] = []
+
+    skip_re = re.compile(
+        r"\b(?:last\s+date|start\s*date|end\s*date|starting\s+date)\b|\bfrom\s+\d{1,2}[./-]\d{1,2}[./-]\d{2,4}\s+to\b",
+        re.IGNORECASE,
+    )
+    approval_or_dated_re = re.compile(
+        r"(?:approval\s*dated?|dated|dtd|dt\.)\s*[:\-]?\s*\d",
+        re.IGNORECASE,
+    )
+    ref_item_re = re.compile(
+        r"^\s*(?:Ref(?:erence)?\b|\d+[.)]|VTU/|Dated\b|Dtd\b)",
+        re.IGNORECASE,
+    )
+
+    for line in page1_text.splitlines():
+        stripped = line.strip()
+        if not stripped:
+            continue
+
+        if re.match(r"^\s*Sub(?:ject)?\b\s*[:\-]?", line, re.IGNORECASE):
+            seen_subject = True
+            in_ref_block = False
+            continue
+
+        if skip_re.search(line):
+            in_ref_block = False
+            continue
+
+        starts_ref = bool(re.match(r"^\s*Ref(?:erence)?\b(?!\s*\.?\s*No\b)", line, re.IGNORECASE))
+        if starts_ref and (seen_subject or re.match(r"^\s*Reference\b", line, re.IGNORECASE) or re.match(r"^\s*Ref\s*[:\-]", line, re.IGNORECASE)):
+            in_ref_block = True
+        elif in_ref_block and not (ref_item_re.match(line) or approval_or_dated_re.search(line) or "vtu/" in line.lower()):
+            in_ref_block = False
+
+        if starts_ref or in_ref_block or approval_or_dated_re.search(line):
+            for iso in _find_all_dates_in_chunk(line):
+                cited_dates.append(iso)
+
+    return max(cited_dates) if cited_dates else None
+
+
 def _extract_issue_date(page1_text: str, file_name: Optional[str] = None) -> Optional[str]:
     """
     Extract the circular issue date from Page 1 ONLY when a Date:/DATE:/Dated:/Dt:
@@ -216,6 +265,7 @@ def _extract_issue_date(page1_text: str, file_name: Optional[str] = None) -> Opt
     stopping at Sub/Subject/Reference/numbered-reference lines and ignoring reference
     lines to other documents. Accepts only if EXACTLY ONE day, ONE month, and ONE
     year are found in the window. Never uses the file name.
+    Rejects the candidate if it is earlier than the latest cited reference/approval date.
     """
     raw_lines = page1_text.splitlines()[:25]
     stop_re = re.compile(
@@ -236,6 +286,7 @@ def _extract_issue_date(page1_text: str, file_name: Optional[str] = None) -> Opt
                 break
         header_lines.append(ln)
 
+    candidate: Optional[str] = None
     for idx, line in enumerate(header_lines):
         if _is_ref_date_line(line):
             continue
@@ -254,7 +305,8 @@ def _extract_issue_date(page1_text: str, file_name: Optional[str] = None) -> Opt
         # 1) Check complete dates (day + month + year) in the window
         complete_dates = _find_all_dates_in_chunk(window_text)
         if complete_dates:
-            return complete_dates[0] if len(complete_dates) == 1 else None
+            candidate = complete_dates[0] if len(complete_dates) == 1 else None
+            break
 
         # 2) Check split (day + month) and standalone (year) in the window
         dm_matches = set()
@@ -277,11 +329,87 @@ def _extract_issue_date(page1_text: str, file_name: Optional[str] = None) -> Opt
         if len(dm_matches) == 1 and len(year_matches) == 1:
             day, month = next(iter(dm_matches))
             year = next(iter(year_matches))
-            return f"{year:04d}-{month:02d}-{day:02d}"
+            candidate = f"{year:04d}-{month:02d}-{day:02d}"
+            break
 
         return None
 
-    return None
+    if candidate is None:
+        return None
+
+    latest_cited = _latest_cited_date(page1_text)
+    if latest_cited and candidate < latest_cited:
+        return None
+    return candidate
+
+
+def _canonical_series_prefix(prefix: str) -> str:
+    """Normalize a VTU path prefix for series comparison (case/spaces/slashes/year)."""
+    canon = re.sub(r"\s+", "", prefix.lower())
+    canon = re.sub(r"/{2,}", "/", canon).strip("/")
+    canon = re.sub(
+        r"/(20\d{2})-(\d{2})$",
+        lambda m: f"/{m.group(1)}-{int(m.group(1)) // 100}{m.group(2)}",
+        canon,
+    )
+    return canon
+
+
+def _max_same_series_cited_serial(
+    page1_text: str, own_prefix: str, own_line_idx: int
+) -> Optional[int]:
+    """
+    Return the largest clean-digit serial cited on Page 1 in a Ref/Reference block,
+    Circular No. mention, or NOTE line that shares the same normalized series as own_prefix.
+    """
+    own_canon = _canonical_series_prefix(own_prefix)
+    seen_subject = False
+    in_ref_block = False
+    cited_serials: List[int] = []
+
+    cited_vtu_re = re.compile(
+        r"(VTU\s*/\s*(?:[^\n/]+/){1,6}?20\d{2}-(?:20\d{2}|\d{2}))\s*/\s*(\d{1,5})(?=\s|[.,;)]|$)",
+        re.IGNORECASE,
+    )
+    ref_item_re = re.compile(
+        r"^\s*(?:Ref(?:erence)?\b|\d+[.)]|VTU/|Dated\b|Dtd\b)",
+        re.IGNORECASE,
+    )
+
+    for idx, line in enumerate(page1_text.splitlines()):
+        if idx == own_line_idx:
+            continue
+        if not line.strip():
+            continue
+
+        if re.match(r"^\s*Sub(?:ject)?\b\s*[:\-]?", line, re.IGNORECASE):
+            seen_subject = True
+            in_ref_block = False
+            continue
+
+        starts_ref = bool(re.match(r"^\s*Ref(?:erence)?\b(?!\s*\.?\s*No\b)", line, re.IGNORECASE))
+        if starts_ref and (
+            seen_subject
+            or re.match(r"^\s*Reference\b", line, re.IGNORECASE)
+            or re.match(r"^\s*Ref\s*[:\-]", line, re.IGNORECASE)
+        ):
+            in_ref_block = True
+        elif in_ref_block and not (
+            ref_item_re.match(line)
+            or "vtu/" in line.lower()
+            or re.search(r"\b(?:circular|approval|dated|dtd)\b", line, re.IGNORECASE)
+        ):
+            in_ref_block = False
+
+        is_circular_mention = bool(re.search(r"\bCircular\s*No\b", line, re.IGNORECASE))
+        is_note_line = bool(re.match(r"^\s*NOTE\b", line, re.IGNORECASE))
+
+        if starts_ref or in_ref_block or is_circular_mention or is_note_line:
+            for m in cited_vtu_re.finditer(line):
+                if _canonical_series_prefix(m.group(1)) == own_canon:
+                    cited_serials.append(int(m.group(2)))
+
+    return max(cited_serials) if cited_serials else None
 
 
 def _extract_circular_and_prefix(
@@ -362,6 +490,9 @@ def _extract_circular_and_prefix(
                             re.IGNORECASE,
                         ):
                             return None, prefix
+            max_cited = _max_same_series_cited_serial(page1_text, prefix, line_idx)
+            if max_cited is not None and int(serial) <= max_cited:
+                return None, prefix
             return f"{prefix}/{serial}", prefix
         return None, prefix
 
