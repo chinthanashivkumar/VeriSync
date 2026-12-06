@@ -1,11 +1,14 @@
-pymupdf
-pymupdf4llm
-rapidocr-onnxruntime
-sentence-transformers
-chromadb
-rank_bm25
-langchain-text-splitters
-ollama
-streamlit
-numpy
-pytest
+pymupdf==1.28.2
+rapidocr-onnxruntime==1.4.4
+onnxruntime==1.23.2
+numpy==2.2.6
+opencv-python==5.1.0.95
+pillow==12.3.0
+ollama==0.6.5
+httpx==0.29.0
+rank_bm25==0.2.2
+langchain-text-splitters==1.2.0
+streamlit  # (verify) pin after the 3.11 freeze
+pytest  # (verify) pin after the 3.11 freeze
+sentence-transformers  # P2 to pin, heavy
+chromadb  # P2 to pin, heavy
