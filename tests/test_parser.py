@@ -69,7 +69,7 @@ def test_metadata_prefers_labeled_date_and_normalizes_formats():
         "Last date for fee submission without fine is 25-09-2026 and with fine is 30/09/2026.\n"
     )
     meta = extract_metadata(sample_text)
-    assert meta["circular_no"] == "VTU/BGM/Reg(E)/PS/2026-2027/781"
+    assert meta["circular_no"] is None  # changed per team decision
     assert meta["date"] == "2026-08-18"
     assert meta["subject"] == "Revised Examination Schedule for 7th Semester"
     assert meta["refs"] == ["VTU/BGM/Reg(E)/PS/2026-2027/700"]
@@ -139,7 +139,7 @@ def test_metadata_wrapped_circular_missing_slash_and_next_line_date():
         "Sub: On-Demand Examination\n"
     )
     meta1 = extract_metadata(wrapped)
-    assert meta1["circular_no"] == "VTU/BGM/Reg(E)/PS/letters/2026-2027/1238"
+    assert meta1["circular_no"] is None  # changed per team decision
     assert meta1["date"] == "2026-10-29"
 
     missing_slash = (
@@ -148,8 +148,8 @@ def test_metadata_wrapped_circular_missing_slash_and_next_line_date():
         "Sub: Revised Time Table\n"
     )
     meta2 = extract_metadata(missing_slash)
-    assert meta2["circular_no"] == "VTU/Exam/QPDS/CW(1)/2026-2027/380"
-    assert meta2["date"] == "2026-06-18"
+    assert meta2["circular_no"] is None  # changed per team decision
+    assert meta2["date"] is None  # changed per team decision
 
 
 def test_chunker_groups_table_rows_into_compact_chunks():
@@ -220,10 +220,14 @@ def test_metadata_ocr_edge_cases_from_verified_circulars():
 
 def test_metadata_cross_laptop_ocr_serial_and_date_variants():
     assert extract_metadata("VTU/BGM/Reg(E)/PS/letters/2026-2027/12 83")["circular_no"] == "VTU/BGM/Reg(E)/PS/letters/2026-2027/1283"
-    assert extract_metadata("VTU/BGM/Reg(E)/PS/letters/2026-2027/12\n83")["circular_no"] == "VTU/BGM/Reg(E)/PS/letters/2026-2027/1283"
-    assert extract_metadata("VTU/BGM/Reg(E)/PS/letters/2026-2027/1 2 B3")["circular_no"] == "VTU/BGM/Reg(E)/PS/letters/2026-2027/1283"
-    assert extract_metadata("VTU/Exam/QPDS/CW(1)/2025-2026/\n1508")["circular_no"] == "VTU/Exam/QPDS/CW(1)/2025-2026/1508"
-    assert extract_metadata("VTU/Exam/QPDS/CW(1)/2025-2026/ IS0B")["circular_no"] == "VTU/Exam/QPDS/CW(1)/2025-2026/1508"
+    assert extract_metadata("VTU/BGM/Reg(E)/PS/letters/2026-2027/12\n83")["circular_no"] is None  # changed per team decision
+    m_b3 = extract_metadata("VTU/BGM/Reg(E)/PS/letters/2026-2027/1 2 B3")
+    assert m_b3["circular_no"] is None  # changed per team decision
+    assert m_b3["number_prefix"] == "VTU/BGM/Reg(E)/PS/letters/2026-2027"  # changed per team decision
+    assert extract_metadata("VTU/Exam/QPDS/CW(1)/2025-2026/\n1508")["circular_no"] is None  # changed per team decision
+    m_is0b = extract_metadata("VTU/Exam/QPDS/CW(1)/2025-2026/ IS0B")
+    assert m_is0b["circular_no"] is None  # changed per team decision
+    assert m_is0b["number_prefix"] == "VTU/Exam/QPDS/CW(1)/2025-2026"  # changed per team decision
     assert extract_metadata("Date:\n10. AUG 2026")["date"] == "2026-08-10"
     assert extract_metadata("Date: 1O.08.2026")["date"] == "2026-08-10"
 
@@ -265,9 +269,11 @@ def test_parse_pdf_caches_ocr_across_repeated_calls(tmp_path: Path, monkeypatch)
 
 
 def test_metadata_stops_before_adjacent_date_label_or_year():
-    assert extract_metadata("VTU/BGM/Reg(E)/PS/2025-2026/1643Datei")["circular_no"] == "VTU/BGM/Reg(E)/PS/2025-2026/1643"
-    assert extract_metadata("VTU/BGM/Reg(E)/PS/2025-2026/83   2026")["circular_no"] == "VTU/BGM/Reg(E)/PS/2025-2026/83"
-    assert extract_metadata("VTU/BGM/Reg(E)/PS/2025-2026/832026")["circular_no"] == "VTU/BGM/Reg(E)/PS/2025-2026/83"
+    m_datei = extract_metadata("VTU/BGM/Reg(E)/PS/2025-2026/1643Datei")
+    assert m_datei["circular_no"] is None  # changed per team decision
+    assert m_datei["number_prefix"] == "VTU/BGM/Reg(E)/PS/2025-2026"  # changed per team decision
+    assert extract_metadata("VTU/BGM/Reg(E)/PS/2025-2026/83   2026")["circular_no"] is None  # changed per team decision
+    assert extract_metadata("VTU/BGM/Reg(E)/PS/2025-2026/832026")["circular_no"] is None  # changed per team decision
 
 
 def test_metadata_verified_circulars_and_1q99_normalization():
@@ -288,10 +294,15 @@ def test_metadata_verified_circulars_and_1q99_normalization():
 
     # 2026-10_application_01.pdf (Q/q/D -> 0 in serials like 1Q99 -> 1099)
     m_1099 = extract_metadata("Ref. No.VTU/BGM/Reg(E)/PS/letters/2026-2027/1Q99\nDate: 29-10-2026")
-    assert m_1099["circular_no"] == "VTU/BGM/Reg(E)/PS/letters/2026-2027/1099"
+    assert m_1099["circular_no"] is None  # changed per team decision
+    assert m_1099["number_prefix"] == "VTU/BGM/Reg(E)/PS/letters/2026-2027"  # changed per team decision
     assert m_1099["date"] == "2026-10-29"
-    assert extract_metadata("VTU/BGM/Reg(E)/PS/letters/2026-2027/1q99")["circular_no"] == "VTU/BGM/Reg(E)/PS/letters/2026-2027/1099"
-    assert extract_metadata("VTU/BGM/Reg(E)/PS/letters/2026-2027/1D99")["circular_no"] == "VTU/BGM/Reg(E)/PS/letters/2026-2027/1099"
+    m_1q99 = extract_metadata("VTU/BGM/Reg(E)/PS/letters/2026-2027/1q99")
+    assert m_1q99["circular_no"] is None  # changed per team decision
+    assert m_1q99["number_prefix"] == "VTU/BGM/Reg(E)/PS/letters/2026-2027"  # changed per team decision
+    m_1d99 = extract_metadata("VTU/BGM/Reg(E)/PS/letters/2026-2027/1D99")
+    assert m_1d99["circular_no"] is None  # changed per team decision
+    assert m_1d99["number_prefix"] == "VTU/BGM/Reg(E)/PS/letters/2026-2027"  # changed per team decision
 
 
 def test_metadata_two_stage_pipeline_synthetic_cross_laptop():
@@ -310,13 +321,333 @@ def test_metadata_two_stage_pipeline_synthetic_cross_laptop():
     assert extract_metadata(t_781.replace("10.AUG 2026", "1O.08.2026"))["date"] == "2026-08-10"
 
     # 1283 split across newline or with B
-    assert extract_metadata("VTU/BGM/Reg(E)/PS/letters/2026-2027/12\n83")["circular_no"] == "VTU/BGM/Reg(E)/PS/letters/2026-2027/1283"
-    assert extract_metadata("VTU/BGM/Reg(E)/PS/letters/2026-2027/12 B3")["circular_no"] == "VTU/BGM/Reg(E)/PS/letters/2026-2027/1283"
+    assert extract_metadata("VTU/BGM/Reg(E)/PS/letters/2026-2027/12\n83")["circular_no"] is None  # changed per team decision
+    m_p2_b3 = extract_metadata("VTU/BGM/Reg(E)/PS/letters/2026-2027/12 B3")
+    assert m_p2_b3["circular_no"] is None  # changed per team decision
+    assert m_p2_b3["number_prefix"] == "VTU/BGM/Reg(E)/PS/letters/2026-2027"  # changed per team decision
 
     # 1508 split after / or with IS0B
-    assert extract_metadata("VTU/Exam/QPDS/CW(1)/2025-2026/\n1508")["circular_no"] == "VTU/Exam/QPDS/CW(1)/2025-2026/1508"
-    assert extract_metadata("VTU/Exam/QPDS/CW(1)/2025-2026/ IS0B")["circular_no"] == "VTU/Exam/QPDS/CW(1)/2025-2026/1508"
+    assert extract_metadata("VTU/Exam/QPDS/CW(1)/2025-2026/\n1508")["circular_no"] is None  # changed per team decision
+    m_p2_is0b = extract_metadata("VTU/Exam/QPDS/CW(1)/2025-2026/ IS0B")
+    assert m_p2_is0b["circular_no"] is None  # changed per team decision
+    assert m_p2_is0b["number_prefix"] == "VTU/Exam/QPDS/CW(1)/2025-2026"  # changed per team decision
 
     # 1099 with Q
-    assert extract_metadata("VTU/BGM/Reg(E)/PS/letters/2026-2027/1Q99")["circular_no"] == "VTU/BGM/Reg(E)/PS/letters/2026-2027/1099"
+    m_p2_1q99 = extract_metadata("VTU/BGM/Reg(E)/PS/letters/2026-2027/1Q99")
+    assert m_p2_1q99["circular_no"] is None  # changed per team decision
+    assert m_p2_1q99["number_prefix"] == "VTU/BGM/Reg(E)/PS/letters/2026-2027"  # changed per team decision
+
+
+def test_issue_date_rules_and_amendment():
+    # 1) Day on one line and "MON YYYY" on the next line after Date:
+    assert extract_metadata("Date:\n10\nAUG 2026\nCIRCULAR")["date"] == "2026-08-10"
+
+    # 2) Dot after day ("10.AUG 2026")
+    assert extract_metadata("Date:\n10.AUG 2026\nCIRCULAR")["date"] == "2026-08-10"
+
+    # 3) Missing day after Date: label (e.g., "NOV 2026") -> None, never fall back to Ref: date
+    missing_day = (
+        "Date::\n"
+        "NOV 2026\n"
+        "CIRCULAR\n"
+        "Ref: 2. Notification No. VTU/BGM/Reg(E)/PS/letters/2026-2027/1238\n"
+        "Dated: 29/10/2026.\n"
+    )
+    assert extract_metadata(missing_day, file_name="2026-10_application_01.pdf")["date"] is None
+
+    # 4) Year above label and day-month 3 lines below (VTU number in between masked) -> 2026-11-04
+    split_window = (
+        "2026\n"
+        "Date:\n"
+        "Ref. No.VTU/BGM/Reg(E)/PS/letters/2026-2027/ 1 2 83\n"
+        ": - 4 NOV\n"
+    )
+    assert extract_metadata(split_window)["date"] == "2026-11-04"
+
+    # 5) "Date:" with only "NOV 2026" -> None
+    assert extract_metadata("Date:\nNOV 2026\n")["date"] is None
+
+    # 6) Two different days in window -> None
+    two_days = "Date:\n10 AUG 2026\n18 AUG 2026\n"
+    assert extract_metadata(two_days)["date"] is None
+
+    # 7) Date only in "Ref:" line -> None
+    ref_only = "CIRCULAR\nRef: 1. VTU/BGM/2025-26/123 Dated: 10 AUG 2026\n"
+    assert extract_metadata(ref_only)["date"] is None
+
+    # 8) File name month different from real date -> real date wins
+    assert extract_metadata("Date: 10 AUG 2026\n", file_name="2026-11_application_01.pdf")["date"] == "2026-08-10"
+
+
+def test_strict_serial_rules():
+    assert extract_metadata("VTU/BGM/Reg(E)/PS/Circular/2026-2027/78 1")["circular_no"] == "VTU/BGM/Reg(E)/PS/Circular/2026-2027/781"
+    assert extract_metadata("VTU/BGM/Reg(E)/PS/letters/2026-2027/1 2 83")["circular_no"] == "VTU/BGM/Reg(E)/PS/letters/2026-2027/1283"
+    assert extract_metadata("VTU/Exam/QPDS/CW(1)/2025-2026/1S08")["circular_no"] == "VTU/Exam/QPDS/CW(1)/2025-2026/1508"
+    assert extract_metadata("VTU/BGM/Reg(E)/PS/June-July 26/2025-2026/1O42")["circular_no"] == "VTU/BGM/Reg(E)/PS/June-July 26/2025-2026/1042"
+    assert extract_metadata("VTU/BGM/Reg(E)/PS/2025-2026/33S")["circular_no"] == "VTU/BGM/Reg(E)/PS/2025-2026/335"
+
+    # Rejected serials -> circular_no is None, number_prefix is preserved
+    for text, expected_prefix in [
+        ("VTU/BGM/Reg(E)/PS/letters/2026-2027/1&99", "VTU/BGM/Reg(E)/PS/letters/2026-2027"),
+        ("VTU/BGM/Reg(E)/PS/letters/2026-2027/1Q99", "VTU/BGM/Reg(E)/PS/letters/2026-2027"),
+        ("VTU/Exam/QPDS/CW(1)/2026-2027/1//9", "VTU/Exam/QPDS/CW(1)/2026-2027"),
+        ("VTU/BGM/Reg(E)/PS/2025-2026/1643Datei", "VTU/BGM/Reg(E)/PS/2025-2026"),
+        ("VTU/BGM/Reg(E)/PS/2025-2026///9", "VTU/BGM/Reg(E)/PS/2025-2026"),
+        ("VTU/BGM/Reg(E)/PS/2025-2026/123456", "VTU/BGM/Reg(E)/PS/2025-2026"),
+        ("VTU/BGM/Reg(E)/PS/2025-2026/SO", "VTU/BGM/Reg(E)/PS/2025-2026"),
+        ("VTU/BGM/Reg(E)/PS/2025-2026/S", "VTU/BGM/Reg(E)/PS/2025-2026"),
+    ]:
+        meta = extract_metadata(text)
+        assert meta["circular_no"] is None
+        assert meta["number_prefix"] == expected_prefix
+
+    # YYYY-YY accepted
+    meta_yy = extract_metadata("VTU/BGM/Reg(E)/EXAM/ACC/2025-26/1684")
+    assert meta_yy["circular_no"] == "VTU/BGM/Reg(E)/EXAM/ACC/2025-26/1684"
+    assert meta_yy["number_prefix"] == "VTU/BGM/Reg(E)/EXAM/ACC/2025-26"
+
+    # Year mismatch against filename -> circular_no is None, number_prefix is preserved
+    meta_mismatch = extract_metadata("VTU/BGM/Reg(E)/PS/2025-2026/123", file_name="2024-05_application_01.pdf")
+    assert meta_mismatch["circular_no"] is None
+    assert meta_mismatch["number_prefix"] == "VTU/BGM/Reg(E)/PS/2025-2026"
+
+    # No VTU line with academic year -> both None
+    meta_none = extract_metadata("General notice without VTU line")
+    assert meta_none["circular_no"] is None
+    assert meta_none["number_prefix"] is None
+
+
+def test_labelled_date_after_notification_and_ignore_ref_dated():
+    page_after_notification = (
+        "Visvesvaraya Technological University\n"
+        "Registrar (Evaluation)\n"
+        "Ref. No.VTU/BGM/Reg(E)/PS/2025-2026///9\n"
+        "NOTIFICATION\n"
+        "Phone: (0831) 2498131\n"
+        "Date: 30 APR 2026\n"
+        "Sub: Submission of Application Forms\n"
+    )
+    assert extract_metadata(page_after_notification)["date"] == "2026-04-30"
+
+    ref_only_page = (
+        "Visvesvaraya Technological University\n"
+        "CIRCULAR\n"
+        "2. Notification No. VTU/BGM/Reg(E)/PS/letters/2026-2027/1238 Dated: 29/10/2026.\n"
+    )
+    assert extract_metadata(ref_only_page)["date"] is None
+
+
+def test_single_slash_between_academic_year_and_serial():
+    for text, expected_prefix in [
+        ("VTU/Exam/QPDS/CW(1)/2025-2026/ /S08", "VTU/Exam/QPDS/CW(1)/2025-2026"),
+        ("VTU/BGM/Reg(E)/EXAM/ACC/2025-26/ / 6 8 4", "VTU/BGM/Reg(E)/EXAM/ACC/2025-26"),
+        ("VTU/BGM/Reg(E)/PS/2025-2026///9", "VTU/BGM/Reg(E)/PS/2025-2026"),
+    ]:
+        meta = extract_metadata(text)
+        assert meta["circular_no"] is None
+        assert meta["number_prefix"] == expected_prefix
+
+    assert extract_metadata("VTU/BGM/Reg(E)/PS/Circular/2026-2027/78 1")["circular_no"] == "VTU/BGM/Reg(E)/PS/Circular/2026-2027/781"
+    assert extract_metadata("VTU/BGM/Reg(E)/PS/letters/2026-2027/1 2 83")["circular_no"] == "VTU/BGM/Reg(E)/PS/letters/2026-2027/1283"
+    assert extract_metadata("VTU/Exam/QPDS/CW(1)/2025-2026/1S08")["circular_no"] == "VTU/Exam/QPDS/CW(1)/2025-2026/1508"
+    assert extract_metadata("VTU/BGM/Reg(E)/EXAM/ACC/2025-26/1684")["circular_no"] == "VTU/BGM/Reg(E)/EXAM/ACC/2025-26/1684"
+
+
+def test_header_block_circular_selection_ignores_referenced_circulars():
+    # (a) Header REF line with rejected serial -> circular_no is None, number_prefix set, NOT 3379 from Reference line
+    page_a = (
+        "REF: VTU/BGM/1stAC/2025-26/ 503L-\n"
+        "DATE: 24 DEC 2025\n"
+        "Subject: Revised Academic Calendar\n"
+        "Reference: VTU/BGM/BoS/Academic Calendar/2025-26/3379, Dated: 06.10.2025\n"
+    )
+    meta_a = extract_metadata(page_a)
+    assert meta_a["circular_no"] is None
+    assert meta_a["number_prefix"] == "VTU/BGM/1stAC/2025-26"
+
+    # (b) Header REF line with spaces and hyphen in path -> 4707, NOT 1024 from Reference block
+    page_b = (
+        "REF: VTU/BGM/BoS/VII BE-B.Tech/2025-26/ 4707\n"
+        "DATE: 28 AUG 2025\n"
+        "Subject: Revised Dates\n"
+        "Reference: VTU/Exam/QPDS/CW(2)/2025-26/1024, dated 25.10.2025\n"
+    )
+    assert extract_metadata(page_b)["circular_no"] == "VTU/BGM/BoS/VII BE-B.Tech/2025-26/4707"
+
+    # (c) VTU/ only below "Subject:" -> None
+    page_c = (
+        "Visvesvaraya Technological University\n"
+        "CIRCULAR\n"
+        "Subject: Revised Dates\n"
+        "Reference: VTU/Exam/QPDS/CW(2)/2025-26/1024, dated 25.10.2025\n"
+    )
+    meta_c = extract_metadata(page_c)
+    assert meta_c["circular_no"] is None
+    assert meta_c["number_prefix"] is None
+
+
+def test_next_line_digits_with_month_exception():
+    # Digits-only line followed by month name/abbreviation is the date's day, not serial continuation
+    date_day_case = "Ref. No.VTU/BGM/Reg(E)/PS/2025-2026/133S\n12\nDEC 2025"
+    assert extract_metadata(date_day_case)["circular_no"] == "VTU/BGM/Reg(E)/PS/2025-2026/1335"
+
+    # Digits-only line NOT followed by a month -> still rejected (circular_no is None, prefix preserved)
+    split_serial_case = extract_metadata("VTU/BGM/Reg(E)/PS/letters/2026-2027/12\n83")
+    assert split_serial_case["circular_no"] is None
+    assert split_serial_case["number_prefix"] == "VTU/BGM/Reg(E)/PS/letters/2026-2027"
+
+
+def test_numbered_date_line_not_treated_as_ref_stop():
+    assert extract_metadata("Date:\n10. AUG 2026\n")["date"] == "2026-08-10"
+    ref_line = (
+        "Date:\n"
+        "2. Notification No. VTU/BGM/Reg(E)/PS/letters/2026-2027/1238\n"
+        "Dated: 29/10/2026."
+    )
+    assert extract_metadata(ref_line)["date"] is None
+
+
+def test_issue_date_vs_cited_reference_and_approval_dates():
+    base_lines = [
+        "REF:VTU/BGM/1stAC/2025-26/5O3L",
+        "REGISTRAR",
+        "DATE:",
+        "4.DEC.2025",
+        "Revised-Notification",
+        "Subject:",
+        "Reference:",
+        "VTU/BGM/BoS/AcademicCalendar/2025-26/3379,Dated:06.10.2025",
+        "Dean Faculty of Engineering approval date:23.12.2025",
+        "The Hon'ble Vice Chancellor's approval dated:23.12.2025",
+    ]
+    # (1) 4.DEC.2025 is earlier than 23.12.2025 -> None
+    assert extract_metadata("\n".join(base_lines))["date"] is None
+
+    # (2) 24.DEC.2025 is later than 23.12.2025 -> 2025-12-24
+    valid_lines = list(base_lines)
+    valid_lines[3] = "24.DEC.2025"
+    assert extract_metadata("\n".join(valid_lines))["date"] == "2025-12-24"
+
+    # (3) 4 NOV 2026 is later than 25th Sep / 29/10 / 31/10 -> 2026-11-04
+    nov_page = "\n".join([
+        "2026",
+        "Date:",
+        "Ref. No.VTU/BGM/Reg(E)/PS/letters/2026-2027/ 1 2 83",
+        ": - 4 NOV",
+        "NOTIFICATION",
+        "Ref : 1.Resolution No. 7.1 of the agenda held on 25th September 2026.",
+        "2. Notification No. VTU/BGM/Reg(E)/PS/letters/2026-2027/1238",
+        "Dated: 29/10/2026.",
+        "3. Hon'ble Vice-Chancellor approval dated: 31/10/2026.",
+    ])
+    assert extract_metadata(nov_page)["date"] == "2026-11-04"
+
+    # (4) Later date in schedule table after Start Date does NOT reject issue date
+    schedule_page = "\n".join([
+        "Ref. No.VTU/BGM/Reg(E)/PS/2026-2027/781",
+        "Date: 10 AUG 2026",
+        "Sub: Examination Schedule",
+        "Start Date",
+        "End Date",
+        "24-09-2026",
+        "Last date for submission without fine is 30-09-2026",
+    ])
+    assert extract_metadata(schedule_page)["date"] == "2026-08-10"
+
+
+def test_cited_date_sanity_rule_cases():
+    # (a) issue date EARLIER than cited date -> None
+    p1 = "\n".join([
+        "Date:",
+        "2~1 MAY 2026",
+        "CIRCULAR",
+        "Sub: Revised Time Table",
+        "Ref: Circular No.VTU/BOS/A4/2026-27/768, dt.19/5/2026.",
+    ])
+    assert extract_metadata(p1)["date"] is None
+
+    p2 = "\n".join([
+        "Date:",
+        "2 7.AUG 2026",
+        "CIRCULAR",
+        "Sub: Revised Time Table",
+        "Ref: Circular No.VTU/Exam/QPDS/CW(1)/2026-2027/870, dt.22/8/2026.",
+    ])
+    assert extract_metadata(p2)["date"] is None
+
+    # (b) correct date AFTER cited date -> kept
+    assert extract_metadata(p1.replace("2~1 MAY 2026", "21 MAY 2026"))["date"] == "2026-05-21"
+    assert extract_metadata(p2.replace("2 7.AUG 2026", "27 AUG 2026"))["date"] == "2026-08-27"
+
+    # (c) cited date EARLIER than issue date -> kept
+    p3 = "\n".join([
+        "Date:",
+        "10 JAN 2026",
+        "CIRCULAR",
+        "Sub: Revised Time Table",
+        "Ref: Circular No.VTU/Exam/QPDS/CW(1)/2025-2026/1400, dt.04/01/2026.",
+    ])
+    assert extract_metadata(p3)["date"] == "2026-01-10"
+
+    # (d) cited date EQUAL to issue date -> kept
+    assert extract_metadata(p3.replace("dt.04/01/2026.", "dt.10/01/2026."))["date"] == "2026-01-10"
+
+
+def test_own_serial_must_exceed_cited_same_series():
+    # (1) own 96 <= cited 870 in same series -> circular_no None, number_prefix kept
+    t1 = "\n".join([
+        "Ref.No/VTU/Exam/QPDS/CW(1)/2026-2027/ 96",
+        "CIRCULAR",
+        "Sub: Time Table",
+        "Ref: Circular No.VTU/Exam/QPDS/CW(1)/2026-2027/870, dt.22/8/2026.",
+    ])
+    m1 = extract_metadata(t1)
+    assert m1["circular_no"] is None
+    assert m1["number_prefix"] == "VTU/Exam/QPDS/CW(1)/2026-2027"
+
+    # (2) own 896 > cited 870 -> kept
+    t2 = t1.replace("/ 96", "/ 896")
+    assert extract_metadata(t2)["circular_no"] == "VTU/Exam/QPDS/CW(1)/2026-2027/896"
+
+    # (3) own 870 > cited 736 and 774 -> kept
+    t3 = "\n".join([
+        "Ref.No/VTU/Exam/QPDS/CW(1)/2026-2027/870",
+        "CIRCULAR",
+        "Ref: 1) VTU/Exam/QPDS/CW(1)/2026-2027/736, dt.04/08/2026.",
+        "2) VTU/Exam/QPDS/CW(1)/2026-2027/774, dt.08/08/2026.",
+    ])
+    assert extract_metadata(t3)["circular_no"] == "VTU/Exam/QPDS/CW(1)/2026-2027/870"
+
+    # (4) own 76 > cited 18 -> kept
+    t4 = "\n".join([
+        "Ref.No/VTU/Exam/QPDS/CW(1)/2026-2027/76",
+        "CIRCULAR",
+        "Ref: Ref.No.VTU/Exam/QPDS/CW(1)/2026-2027/18 Dtd: 07/04/2026",
+    ])
+    assert extract_metadata(t4)["circular_no"] == "VTU/Exam/QPDS/CW(1)/2026-2027/76"
+
+    # (5) own 262 citing different series 768 -> kept
+    t5 = "\n".join([
+        "Ref.No/VTU/Exam/QPDS/CW(1)/2026-2027/262",
+        "CIRCULAR",
+        "Ref: Circular No.VTU/BOS/A4/2026-27/768, dt.19/5/2026.",
+    ])
+    assert extract_metadata(t5)["circular_no"] == "VTU/Exam/QPDS/CW(1)/2026-2027/262"
+
+    # (6) NOTE line citing same-series 144: own 262 -> kept; own 96 -> None
+    t6_262 = "\n".join([
+        "Ref.No/VTU/Exam/QPDS/CW(1)/2026-2027/262",
+        "CIRCULAR",
+        "NOTE: Refer Ref.No./VTU/Exam/QPDS/CW(1)/2026-2027/144 dated 05/05/2026",
+    ])
+    assert extract_metadata(t6_262)["circular_no"] == "VTU/Exam/QPDS/CW(1)/2026-2027/262"
+
+    t6_96 = t6_262.replace("/262", "/96")
+    m6_96 = extract_metadata(t6_96)
+    assert m6_96["circular_no"] is None
+    assert m6_96["number_prefix"] == "VTU/Exam/QPDS/CW(1)/2026-2027"
+
+
+
+
 

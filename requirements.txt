@@ -3,7 +3,7 @@ pymupdf4llm
 rapidocr-onnxruntime
 sentence-transformers
 chromadb
-rank_bm25==0.2.2
+rank_bm25
 langchain-text-splitters
 ollama
 streamlit
