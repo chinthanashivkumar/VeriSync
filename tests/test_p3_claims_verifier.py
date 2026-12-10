@@ -5,6 +5,7 @@ import httpx
 import ollama
 import pytest
 
+import config
 from core import claim_extractor, llm, pipeline, verifier
 from core.llm import LLMConnectionError, LLMResponseError
 
@@ -30,6 +31,10 @@ class _DummyClient:
 
 
 def test_llm_chat_json_uses_qwen_temp_zero_and_parses_json(monkeypatch):
+    monkeypatch.delenv("OLLAMA_MODEL", raising=False)
+    monkeypatch.delenv("OLLAMA_BASE_URL", raising=False)
+    monkeypatch.delenv("OLLAMA_TIMEOUT_SECONDS", raising=False)
+
     fake_resp = SimpleNamespace(
         message=SimpleNamespace(content='{"event": "postponement", "issuer": "VTU"}')
     )
@@ -44,14 +49,124 @@ def test_llm_chat_json_uses_qwen_temp_zero_and_parses_json(monkeypatch):
 
     out = llm.chat_json("Extract claim", system_prompt="Be strict.")
     assert out == {"event": "postponement", "issuer": "VTU"}
-    assert created_hosts == [(llm.OLLAMA_BASE_URL, 60.0)]
+    assert config.DEFAULT_OLLAMA_TIMEOUT_SECONDS == 180.0
+    assert created_hosts == [(llm.OLLAMA_BASE_URL, 180.0)]
     assert len(dummy.calls) == 1
     call = dummy.calls[0]
-    assert call["model"] == "qwen2.5:7b-instruct"
+    assert call["model"] == llm.OLLAMA_MODEL
     assert call["format"] == "json"
     assert call["options"] == {"temperature": 0}
     assert call["messages"][0]["role"] == "system"
     assert call["messages"][1]["role"] == "user"
+
+
+def test_llm_uses_env_timeout_and_passes_to_ollama_client(monkeypatch):
+    monkeypatch.setenv("OLLAMA_TIMEOUT_SECONDS", "45")
+    fake_resp = SimpleNamespace(message=SimpleNamespace(content='{"ok": true}'))
+    dummy = _DummyClient(response=fake_resp)
+    created_hosts = []
+
+    def fake_client(host=None, timeout=None):
+        created_hosts.append((host, timeout))
+        return dummy
+
+    monkeypatch.setattr(ollama, "Client", fake_client)
+
+    assert config.get_ollama_timeout_seconds() == 45.0
+    assert llm.chat_json("Ping") == {"ok": True}
+    assert created_hosts == [(llm.OLLAMA_BASE_URL, 45.0)]
+
+
+@pytest.mark.parametrize("bad_timeout", ["0", "-10", "not-a-number"])
+def test_invalid_env_timeout_raises_value_error(monkeypatch, bad_timeout):
+    monkeypatch.setenv("OLLAMA_TIMEOUT_SECONDS", bad_timeout)
+    with pytest.raises(ValueError, match="OLLAMA_TIMEOUT_SECONDS"):
+        config.get_ollama_timeout_seconds()
+
+
+def test_llm_raises_actionable_connection_error_on_timeout(monkeypatch):
+    monkeypatch.setenv("OLLAMA_TIMEOUT_SECONDS", "30")
+    monkeypatch.setenv("OLLAMA_MODEL", "qwen2.5:3b-instruct")
+    err = httpx.ReadTimeout("timed out")
+    dummy = _DummyClient(exc=err)
+    monkeypatch.setattr(ollama, "Client", lambda host=None, timeout=None: dummy)
+
+    with pytest.raises(LLMConnectionError) as exc_info:
+        llm.chat_json("Verify")
+
+    msg = str(exc_info.value)
+    assert "30s" in msg
+    assert "OLLAMA_TIMEOUT_SECONDS" in msg
+    assert "qwen2.5:3b-instruct" in msg
+
+
+def test_extract_and_verify_both_use_configured_3b_model_and_timeout(monkeypatch):
+    monkeypatch.setenv("OLLAMA_MODEL", "qwen2.5:3b-instruct")
+    monkeypatch.setenv("OLLAMA_TIMEOUT_SECONDS", "90")
+
+    responses = iter(
+        [
+            SimpleNamespace(
+                message=SimpleNamespace(
+                    content=(
+                        '{"event": "postponement", "exam": "5th sem", '
+                        '"new_date": "2026-12-20", '
+                        '"circular_no": "VTU/EXAM/2026/125", '
+                        '"issuer": "VTU", "notice_date": "2026-12-06"}'
+                    )
+                )
+            ),
+            SimpleNamespace(
+                message=SimpleNamespace(
+                    content=(
+                        '{"result": "supports", "hit_index": 0, '
+                        '"clause": "5th sem exams postponed to 2026-12-20"}'
+                    )
+                )
+            ),
+        ]
+    )
+    client_calls = []
+
+    class _SeqClient:
+        def chat(self, **kwargs):
+            client_calls.append(kwargs)
+            return next(responses)
+
+    created_hosts = []
+
+    def fake_client(host=None, timeout=None):
+        created_hosts.append((host, timeout))
+        return _SeqClient()
+
+    monkeypatch.setattr(ollama, "Client", fake_client)
+
+    notice = (
+        "VTU Circular No. VTU/EXAM/2026/125 dated 2026-12-06: "
+        "5th sem exams postponed to 2026-12-20."
+    )
+    claim = claim_extractor.extract_claim(notice)
+    hits = [
+        {
+            "text": "VTU/EXAM/2026/125: 5th sem exams postponed to 2026-12-20",
+            "circular_no": "VTU/EXAM/2026/125",
+            "date": "2026-12-06",
+            "file": "c125.pdf",
+            "page": 1,
+            "score": 9.0,
+        }
+    ]
+    ver_res = verifier.verify(claim, hits)
+
+    assert ver_res["result"] == "supports"
+    assert created_hosts == [
+        (llm.OLLAMA_BASE_URL, 90.0),
+        (llm.OLLAMA_BASE_URL, 90.0),
+    ]
+    assert [c["model"] for c in client_calls] == [
+        "qwen2.5:3b-instruct",
+        "qwen2.5:3b-instruct",
+    ]
 
 
 def test_llm_chat_json_strips_markdown_fences(monkeypatch):
@@ -595,3 +710,42 @@ def test_pipeline_with_p3_real_altered_and_made_up_notices(monkeypatch):
     )
     assert res_fake["verdict"] == "Unverified"
     assert res_fake["evidence"]["result"] == "not_found"
+
+
+def test_pipeline_verify_timeout_returns_unverified_with_error_never_verified(
+    monkeypatch,
+):
+    monkeypatch.setattr(
+        pipeline,
+        "extract_claim",
+        lambda msg: {
+            "event": "postponement",
+            "exam": "5th sem",
+            "new_date": "2026-12-20",
+            "circular_no": "VTU/EXAM/2026/125",
+            "issuer": "VTU",
+            "notice_date": "2026-12-06",
+        },
+    )
+    monkeypatch.setattr(
+        pipeline,
+        "search",
+        lambda q: [
+            {
+                "text": "Official circular clause.",
+                "circular_no": "VTU/EXAM/2026/125",
+                "date": "2026-12-06",
+                "file": "c125.pdf",
+                "page": 1,
+                "score": 8.0,
+            }
+        ],
+    )
+    dummy = _DummyClient(exc=httpx.ReadTimeout("timed out"))
+    monkeypatch.setattr(ollama, "Client", lambda host=None, timeout=None: dummy)
+
+    res = pipeline.verify_notice("Sample notice")
+    assert res["verdict"] == "Unverified"
+    assert res["evidence"] == {}
+    assert "verify" in res["error"].lower()
+    assert "timed out" in res["error"].lower()
