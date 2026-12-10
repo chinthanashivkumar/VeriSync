@@ -355,17 +355,18 @@ def _canonical_series_prefix(prefix: str) -> str:
     return canon
 
 
-def _max_same_series_cited_serial(
+def _cited_same_series_serials(
     page1_text: str, own_prefix: str, own_line_idx: int
-) -> Optional[int]:
+) -> List[str]:
     """
-    Return the largest clean-digit serial cited on Page 1 in a Ref/Reference block,
-    Circular No. mention, or NOTE line that shares the same normalized series as own_prefix.
+    Return clean-digit serial strings cited on Page 1 in a Ref/Reference block,
+    Circular No. mention, NOTE line, or line containing Ref/Dated/dt/Circular No.
+    that shares the same normalized series and academic year as own_prefix.
     """
     own_canon = _canonical_series_prefix(own_prefix)
     seen_subject = False
     in_ref_block = False
-    cited_serials: List[int] = []
+    cited_serials: List[str] = []
 
     cited_vtu_re = re.compile(
         r"(VTU\s*/\s*(?:[^\n/]+/){1,6}?20\d{2}-(?:20\d{2}|\d{2}))\s*/\s*(\d{1,5})(?=\s|[.,;)]|$)",
@@ -373,6 +374,10 @@ def _max_same_series_cited_serial(
     )
     ref_item_re = re.compile(
         r"^\s*(?:Ref(?:erence)?\b|\d+[.)]|VTU/|Dated\b|Dtd\b)",
+        re.IGNORECASE,
+    )
+    ref_kw_re = re.compile(
+        r"\b(?:Ref(?:erence)?|Dated|Dtd|dt\.?|Circular\s*No\.?)\b",
         re.IGNORECASE,
     )
 
@@ -403,13 +408,24 @@ def _max_same_series_cited_serial(
 
         is_circular_mention = bool(re.search(r"\bCircular\s*No\b", line, re.IGNORECASE))
         is_note_line = bool(re.match(r"^\s*NOTE\b", line, re.IGNORECASE))
+        has_ref_kw = bool(ref_kw_re.search(line)) and not re.match(
+            r"^\s*Ref\.?\s*No\.?\s*[:/.\-]?\s*VTU/", line, re.IGNORECASE
+        )
 
-        if starts_ref or in_ref_block or is_circular_mention or is_note_line:
+        if starts_ref or in_ref_block or is_circular_mention or is_note_line or has_ref_kw:
             for m in cited_vtu_re.finditer(line):
                 if _canonical_series_prefix(m.group(1)) == own_canon:
-                    cited_serials.append(int(m.group(2)))
+                    cited_serials.append(m.group(2))
 
-    return max(cited_serials) if cited_serials else None
+    return cited_serials
+
+
+def _max_same_series_cited_serial(
+    page1_text: str, own_prefix: str, own_line_idx: int
+) -> Optional[int]:
+    """Return the largest clean-digit serial cited in the same series on Page 1."""
+    cited_serials = _cited_same_series_serials(page1_text, own_prefix, own_line_idx)
+    return max((int(s) for s in cited_serials), default=None)
 
 
 def _extract_circular_and_prefix(
@@ -490,9 +506,12 @@ def _extract_circular_and_prefix(
                             re.IGNORECASE,
                         ):
                             return None, prefix
-            max_cited = _max_same_series_cited_serial(page1_text, prefix, line_idx)
-            if max_cited is not None and int(serial) <= max_cited:
-                return None, prefix
+            cited_serials = _cited_same_series_serials(page1_text, prefix, line_idx)
+            if cited_serials:
+                if int(serial) <= max(int(s) for s in cited_serials):
+                    return None, prefix
+                if len(serial) <= min(len(s) for s in cited_serials) - 2:
+                    return None, prefix
             return f"{prefix}/{serial}", prefix
         return None, prefix
 
