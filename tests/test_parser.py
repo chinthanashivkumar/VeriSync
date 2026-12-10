@@ -648,6 +648,62 @@ def test_own_serial_must_exceed_cited_same_series():
     assert m6_96["number_prefix"] == "VTU/Exam/QPDS/CW(1)/2026-2027"
 
 
+def test_truncated_serial_rejected_when_same_series_cited():
+    # A same-series citation with more digits shows the own serial is truncated.
+    text = (
+        "Ref.No/VTU/Exam/QPDS/CW(1)/2026-2027/ 27\n"
+        "Date: 22 AUG 2026\n"
+        "CIRCULAR\n"
+        "Sub: Time Table\n"
+        "Ref: Circular No.VTU/Exam/QPDS/CW(1)/2026-2027/1508, dt.22/8/2026."
+    )
+    meta = extract_metadata(text)
+    assert meta["circular_no"] is None
+    assert meta["number_prefix"] == "VTU/Exam/QPDS/CW(1)/2026-2027"
+
+
+def test_known_limit_truncation_without_citation():
+    # Known limit: truncation is NOT detected unless the same page cites a same-series serial with more digits.
+    # These values are wrong against the paper; the test only records current behaviour. Report this as a limitation.
+    m_70 = extract_metadata("Ref. No.VTU/BGM/Reg(E)/PS/June-July 26/2025-2026/ 70\nDate: 22 MAY 2026")
+    assert m_70["circular_no"] == "VTU/BGM/Reg(E)/PS/June-July 26/2025-2026/70"  # paper: 270
+    assert m_70["number_prefix"] == "VTU/BGM/Reg(E)/PS/June-July 26/2025-2026"
+
+    m_14 = extract_metadata("Ref.No/VTU/Exam/QPDS/CW(1)/2026-2027/ 14\nDate: 05 MAY 2026")
+    assert m_14["circular_no"] == "VTU/Exam/QPDS/CW(1)/2026-2027/14"  # paper: 144
+    assert m_14["number_prefix"] == "VTU/Exam/QPDS/CW(1)/2026-2027"
+
+    m_7 = extract_metadata("Ref.No/VTU/Exam/QPDS/CW(1)/2026-2027/ 7\nDate: 08 AUG 2026")
+    assert m_7["circular_no"] == "VTU/Exam/QPDS/CW(1)/2026-2027/7"  # paper: 774
+    assert m_7["number_prefix"] == "VTU/Exam/QPDS/CW(1)/2026-2027"
+
+    m_4 = extract_metadata("Ref.No/VTU/Exam/QPDS/CW(1)/2025-2026/ 4\nDate: 18 AUG 2026")
+    assert m_4["circular_no"] == "VTU/Exam/QPDS/CW(1)/2025-2026/4"  # paper: 842
+    assert m_4["number_prefix"] == "VTU/Exam/QPDS/CW(1)/2025-2026"
+
+    m_1509 = extract_metadata("Ref.No/VTU/Exam/QPDS/CW(1)/2025-2026/ 1509\nDate: 10 JAN 2026")
+    assert m_1509["circular_no"] == "VTU/Exam/QPDS/CW(1)/2025-2026/1509"  # paper: 1609 (digit misread)
+    assert m_1509["number_prefix"] == "VTU/Exam/QPDS/CW(1)/2025-2026"
+
+
+def test_cited_number_not_taken_as_own_serial():
+    text = (
+        "Ref. No.VTU/BGM/Reg(E)/PS/2025-2026/ 1383\n"
+        "Date: 18 DEC 2025\n"
+        "NOTIFICATION\n"
+        "Sub Extension of dates for submission of online Exam Application Forms\n"
+        "Ref: 1. VTU/ BGM/Reg(E)/PS/2025-2026/1189, dated 24th Nov. 2025.\n"
+        "2. VTU/ BGM/Reg(E)/PS/2025-2026/1335, dated 12th December 2025."
+    )
+    meta = extract_metadata(text)
+    assert meta["circular_no"] != "VTU/BGM/Reg(E)/PS/2025-2026/1335"
+    assert meta["circular_no"] != "VTU/BGM/Reg(E)/PS/2025-2026/1189"
+    assert meta["circular_no"] in ("VTU/BGM/Reg(E)/PS/2025-2026/1383", None)
+    assert meta["number_prefix"] == "VTU/BGM/Reg(E)/PS/2025-2026"
+
+
+
+
 
 
 
