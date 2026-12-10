@@ -8,34 +8,25 @@ Compare extracted claims against retrieved circular evidence clauses to verify c
 from __future__ import annotations
 
 import json
+import logging
 import re
+import time
 from typing import Any, Dict, List, Optional
 
 from core.llm import chat_json
 
+logger = logging.getLogger(__name__)
+
 VALID_RESULTS = {"supports", "contradicts", "not_found"}
 
-_SYSTEM_PROMPT = """You verify a forwarded notice claim against official VTU circular clauses.
-
-You will receive:
-1. "claim": an extracted JSON claim from a forwarded notice.
-2. "hits": a numbered list of retrieved official circular clauses (each with index, circular_no, date, file, page, text).
-
-Return ONLY a single JSON object with these exact keys:
-{
-  "result": "supports" | "contradicts" | "not_found",
-  "hit_index": integer or null,
-  "clause": string or null
-}
-
-Strict rules:
-- Use ONLY the provided "hits". NEVER use outside knowledge or invent evidence.
-- "supports": a retrieved clause directly confirms the claim's key facts (event/subject, exam if claimed, dates if claimed, circular_no if claimed).
-- "contradicts": a retrieved clause conflicts with the claim (for example: different date, opposite action/status, or the cited circular specifies something different).
-- "not_found": the retrieved clauses are unrelated, incomplete, or do not provide enough evidence to confirm or refute the claim.
-- When "result" is "supports" or "contradicts", set "hit_index" to the integer index of the single best evidence hit and "clause" to a verbatim excerpt from that hit's "text".
-- When "result" is "not_found", set "hit_index" to null and "clause" to null.
-"""
+_SYSTEM_PROMPT = """Verify a forwarded VTU claim using ONLY the provided retrieved "hits".
+Return one JSON object: {"result":"supports"|"contradicts"|"not_found","hit_index":int|null,"clause":str|null}
+Rules:
+- Never use outside knowledge or invent evidence.
+- "supports": a hit directly confirms the claim's key facts (event, exam, dates, circular_no if claimed).
+- "contradicts": a hit conflicts with the claim (different date, opposite status, or conflicting circular details).
+- "not_found": hits are unrelated or lack sufficient evidence.
+- When supports/contradicts, set "hit_index" and set "clause" to one concise verbatim sentence or phrase (under 30 words) copied from that hit's "text"; otherwise null."""
 
 
 def _not_found_result() -> Dict[str, Any]:
@@ -50,10 +41,13 @@ def _not_found_result() -> Dict[str, Any]:
 
 
 def _has_claim_content(claim: Any) -> bool:
-    """Return True if claim is a dict with at least one non-empty field."""
+    """Return True if claim is a dict with at least one non-empty claim field."""
     if not isinstance(claim, dict):
         return False
-    return any(v is not None and str(v).strip() != "" for v in claim.values())
+    return any(
+        k != "is_negated" and v is not None and str(v).strip() != ""
+        for k, v in claim.items()
+    )
 
 
 def _normalize_ws(text: str) -> str:
@@ -115,46 +109,60 @@ def verify(claim: Dict[str, Any], hits: List[Dict[str, Any]]) -> Dict[str, Any]:
             "clause": str or None
         }
     """
-    if not hits or not _has_claim_content(claim):
-        return _not_found_result()
+    start = time.perf_counter()
+    try:
+        if not hits or not _has_claim_content(claim):
+            return _not_found_result()
 
-    formatted_hits = [
-        {
-            "index": idx,
-            "circular_no": hit.get("circular_no"),
-            "date": hit.get("date"),
-            "file": hit.get("file"),
-            "page": hit.get("page"),
-            "text": hit.get("text"),
+        # Negated/denial claims must never produce "supports" / false VERIFIED.
+        if isinstance(claim, dict) and bool(claim.get("is_negated")):
+            return _not_found_result()
+
+        compact_claim = {
+            k: v
+            for k, v in claim.items()
+            if k != "is_negated" and v is not None and str(v).strip() != ""
         }
-        for idx, hit in enumerate(hits)
-    ]
+        formatted_hits = [
+            {
+                "index": idx,
+                "circular_no": hit.get("circular_no"),
+                "date": hit.get("date"),
+                "file": hit.get("file"),
+                "page": hit.get("page"),
+                "text": hit.get("text"),
+            }
+            for idx, hit in enumerate(hits)
+        ]
 
-    prompt = json.dumps(
-        {"claim": claim, "hits": formatted_hits},
-        ensure_ascii=False,
-        indent=2,
-    )
-    raw_result = chat_json(prompt=prompt, system_prompt=_SYSTEM_PROMPT)
+        prompt = json.dumps(
+            {"claim": compact_claim, "hits": formatted_hits},
+            ensure_ascii=False,
+            separators=(",", ":"),
+        )
+        raw_result = chat_json(prompt=prompt, system_prompt=_SYSTEM_PROMPT)
 
-    verdict_raw = raw_result.get("result")
-    verdict = (
-        str(verdict_raw).strip().lower() if isinstance(verdict_raw, str) else "not_found"
-    )
-    if verdict not in VALID_RESULTS or verdict == "not_found":
-        return _not_found_result()
+        verdict_raw = raw_result.get("result")
+        verdict = (
+            str(verdict_raw).strip().lower() if isinstance(verdict_raw, str) else "not_found"
+        )
+        if verdict not in VALID_RESULTS or verdict == "not_found":
+            return _not_found_result()
 
-    raw_clause = raw_result.get("clause")
-    clause_str = raw_clause.strip() if isinstance(raw_clause, str) else None
-    matched_hit = _resolve_hit(hits, raw_result.get("hit_index"), clause_str)
-    if matched_hit is None:
-        return _not_found_result()
+        raw_clause = raw_result.get("clause")
+        clause_str = raw_clause.strip() if isinstance(raw_clause, str) else None
+        matched_hit = _resolve_hit(hits, raw_result.get("hit_index"), clause_str)
+        if matched_hit is None:
+            return _not_found_result()
 
-    grounded_clause = _ground_clause(clause_str, matched_hit.get("text"))
-    return {
-        "result": verdict,
-        "circular_no": matched_hit.get("circular_no"),
-        "file": matched_hit.get("file"),
-        "page": matched_hit.get("page"),
-        "clause": grounded_clause,
-    }
+        grounded_clause = _ground_clause(clause_str, matched_hit.get("text"))
+        return {
+            "result": verdict,
+            "circular_no": matched_hit.get("circular_no"),
+            "file": matched_hit.get("file"),
+            "page": matched_hit.get("page"),
+            "clause": grounded_clause,
+        }
+    finally:
+        elapsed = time.perf_counter() - start
+        logger.info("[P3 PERFORMANCE] verify: %.2f seconds", elapsed)

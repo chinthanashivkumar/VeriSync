@@ -21,10 +21,16 @@ import config
 OLLAMA_BASE_URL = config.OLLAMA_BASE_URL
 OLLAMA_MODEL = config.OLLAMA_MODEL
 OLLAMA_TIMEOUT_SECONDS = config.OLLAMA_TIMEOUT_SECONDS
+OLLAMA_KEEP_ALIVE = config.OLLAMA_KEEP_ALIVE
+OLLAMA_NUM_PREDICT = config.OLLAMA_NUM_PREDICT
+OLLAMA_NUM_CTX = config.OLLAMA_NUM_CTX
 
 _INITIAL_BASE_URL = OLLAMA_BASE_URL
 _INITIAL_MODEL = OLLAMA_MODEL
 _INITIAL_TIMEOUT_SECONDS = OLLAMA_TIMEOUT_SECONDS
+_INITIAL_KEEP_ALIVE = OLLAMA_KEEP_ALIVE
+_INITIAL_NUM_PREDICT = OLLAMA_NUM_PREDICT
+_INITIAL_NUM_CTX = OLLAMA_NUM_CTX
 
 _FENCE_RE = re.compile(r"^\s*```(?:json)?\s*(.*?)\s*```\s*$", re.DOTALL | re.IGNORECASE)
 
@@ -91,54 +97,80 @@ def _extract_content(response: Any) -> str:
     raise LLMResponseError("Unexpected response structure from Ollama.")
 
 
-def _resolve_model(model: Optional[str]) -> str:
-    """Resolve the Ollama model from explicit arg, env var, or config."""
-    if model is not None:
-        cleaned = str(model).strip()
+def _resolve_str_setting(
+    explicit: Optional[str],
+    env_name: str,
+    local_val: str,
+    initial_val: str,
+    config_attr: str,
+    config_getter,
+) -> str:
+    """Resolve a string setting from explicit arg, env var, patched attr, or config."""
+    if explicit is not None:
+        cleaned = str(explicit).strip()
         if cleaned:
             return cleaned
-    env_val = os.getenv("OLLAMA_MODEL", "").strip()
+    env_val = os.getenv(env_name, "").strip()
     if env_val:
         return env_val
-    if OLLAMA_MODEL != _INITIAL_MODEL:
-        return OLLAMA_MODEL
-    if config.OLLAMA_MODEL != _INITIAL_MODEL:
-        return config.OLLAMA_MODEL
-    return config.get_ollama_model()
+    if local_val != initial_val:
+        return local_val
+    cfg_val = getattr(config, config_attr)
+    if cfg_val != initial_val:
+        return cfg_val
+    return config_getter()
+
+
+def _resolve_num_setting(
+    explicit: Optional[float],
+    env_name: str,
+    local_val: float,
+    initial_val: float,
+    config_attr: str,
+    config_getter,
+    cast,
+):
+    """Resolve a positive numeric setting from explicit arg, env var, or config."""
+    if explicit is not None:
+        value = cast(explicit)
+    elif os.getenv(env_name, "").strip():
+        value = config_getter()
+    elif local_val != initial_val:
+        value = cast(local_val)
+    elif getattr(config, config_attr) != initial_val:
+        value = cast(getattr(config, config_attr))
+    else:
+        value = config_getter()
+
+    if value <= 0:
+        raise ValueError(f"{env_name} must be greater than 0, got {value}.")
+    return value
+
+
+def _resolve_model(model: Optional[str]) -> str:
+    return _resolve_str_setting(
+        model, "OLLAMA_MODEL", OLLAMA_MODEL, _INITIAL_MODEL, "OLLAMA_MODEL", config.get_ollama_model
+    )
 
 
 def _resolve_base_url(base_url: Optional[str]) -> str:
-    """Resolve the Ollama base URL from explicit arg, env var, or config."""
-    if base_url is not None:
-        cleaned = str(base_url).strip()
-        if cleaned:
-            return cleaned
-    env_val = os.getenv("OLLAMA_BASE_URL", "").strip()
-    if env_val:
-        return env_val
-    if OLLAMA_BASE_URL != _INITIAL_BASE_URL:
-        return OLLAMA_BASE_URL
-    if config.OLLAMA_BASE_URL != _INITIAL_BASE_URL:
-        return config.OLLAMA_BASE_URL
-    return config.get_ollama_base_url()
+    return _resolve_str_setting(
+        base_url, "OLLAMA_BASE_URL", OLLAMA_BASE_URL, _INITIAL_BASE_URL, "OLLAMA_BASE_URL", config.get_ollama_base_url
+    )
 
 
 def _resolve_timeout(timeout: Optional[float]) -> float:
-    """Resolve a positive Ollama request timeout in seconds."""
-    if timeout is not None:
-        value = float(timeout)
-    elif os.getenv("OLLAMA_TIMEOUT_SECONDS", "").strip():
-        value = config.get_ollama_timeout_seconds()
-    elif OLLAMA_TIMEOUT_SECONDS != _INITIAL_TIMEOUT_SECONDS:
-        value = float(OLLAMA_TIMEOUT_SECONDS)
-    elif config.OLLAMA_TIMEOUT_SECONDS != _INITIAL_TIMEOUT_SECONDS:
-        value = float(config.OLLAMA_TIMEOUT_SECONDS)
-    else:
-        value = config.get_ollama_timeout_seconds()
-
-    if value <= 0:
-        raise ValueError(f"Ollama timeout must be greater than 0, got {value}.")
-    return value
+    return float(
+        _resolve_num_setting(
+            timeout,
+            "OLLAMA_TIMEOUT_SECONDS",
+            OLLAMA_TIMEOUT_SECONDS,
+            _INITIAL_TIMEOUT_SECONDS,
+            "OLLAMA_TIMEOUT_SECONDS",
+            config.get_ollama_timeout_seconds,
+            float,
+        )
+    )
 
 
 def chat_json(
@@ -148,6 +180,9 @@ def chat_json(
     model: Optional[str] = None,
     base_url: Optional[str] = None,
     timeout: Optional[float] = None,
+    num_predict: Optional[int] = None,
+    num_ctx: Optional[int] = None,
+    keep_alive: Optional[str] = None,
 ) -> Dict[str, Any]:
     """
     Send a deterministic (temperature=0) prompt to Ollama and return parsed JSON.
@@ -158,6 +193,9 @@ def chat_json(
         model: Ollama model name (defaults to OLLAMA_MODEL env var or config).
         base_url: Ollama server URL (defaults to OLLAMA_BASE_URL env var or config).
         timeout: Request timeout in seconds (defaults to OLLAMA_TIMEOUT_SECONDS or 180s).
+        num_predict: Max tokens to generate for structured JSON output.
+        num_ctx: Context window size for the request.
+        keep_alive: Duration Ollama keeps the model loaded in memory.
 
     Returns:
         Parsed JSON object as a Python dictionary.
@@ -169,6 +207,36 @@ def chat_json(
     resolved_model = _resolve_model(model)
     resolved_base_url = _resolve_base_url(base_url)
     resolved_timeout = _resolve_timeout(timeout)
+    resolved_num_predict = int(
+        _resolve_num_setting(
+            num_predict,
+            "OLLAMA_NUM_PREDICT",
+            OLLAMA_NUM_PREDICT,
+            _INITIAL_NUM_PREDICT,
+            "OLLAMA_NUM_PREDICT",
+            config.get_ollama_num_predict,
+            int,
+        )
+    )
+    resolved_num_ctx = int(
+        _resolve_num_setting(
+            num_ctx,
+            "OLLAMA_NUM_CTX",
+            OLLAMA_NUM_CTX,
+            _INITIAL_NUM_CTX,
+            "OLLAMA_NUM_CTX",
+            config.get_ollama_num_ctx,
+            int,
+        )
+    )
+    resolved_keep_alive = _resolve_str_setting(
+        keep_alive,
+        "OLLAMA_KEEP_ALIVE",
+        OLLAMA_KEEP_ALIVE,
+        _INITIAL_KEEP_ALIVE,
+        "OLLAMA_KEEP_ALIVE",
+        config.get_ollama_keep_alive,
+    )
 
     messages: List[Dict[str, str]] = []
     if system_prompt:
@@ -181,7 +249,12 @@ def chat_json(
             model=resolved_model,
             messages=messages,
             format="json",
-            options={"temperature": 0},
+            keep_alive=resolved_keep_alive,
+            options={
+                "temperature": 0,
+                "num_predict": resolved_num_predict,
+                "num_ctx": resolved_num_ctx,
+            },
         )
     except (TimeoutError, httpx.TimeoutException) as exc:
         raise LLMConnectionError(
