@@ -1,0 +1,56 @@
+[
+    {
+        "id": 1,
+        "question": "Where can students apply for various documents issued by the examination section?",
+        "answer": "Students can apply through https://vtu.ac.in/en/online-fee-payment-2/",
+        "file": "2026-08_application_04.pdf",
+        "circular_no": 781,
+        "page": 1,
+        "type": "answerable"
+    },
+    {
+        "id": 2,
+        "question": "What is the last date for suggestions submission?",
+        "answer": "14-10-2026",
+        "file": "2026-10_timetable_01.pdf",
+        "circular_no": 1119,
+        "page": 1,
+        "type": "answerable"
+    },
+    {
+        "id": 3,
+        "question": "What is the submission date of the direct point?",
+        "answer": "13-05-2026 to 20-05-2026",
+        "file": "2026-05_application_05.pdf",
+        "circular_no": 192,
+        "page": 1,
+        "type": "answerable"
+    },
+    {
+        "id": 4,
+        "question": "What is the examination schedule?",
+        "answer": "27th April 2026 to 13th May 2026",
+        "file": "2026-03_timetable_02.pdf",
+        "circular_no": 84,
+        "page": 1,
+        "type": "answerable"
+    },
+    {
+        "id": 5,
+        "question": "What is the last date for filing examination application forms by the college?",
+        "answer": "23-12-2025",
+        "file": "2025-12_application_01.pdf",
+        "circular_no": 1383,
+        "page": 1,
+        "type": "answerable"
+    },
+    {
+        "id": 6,
+        "question": "Are 3rd semester exams postponed to 12 December 2026?",
+        "answer": null,
+        "file": null,
+        "circular_no": null,
+        "page": null,
+        "type": "unanswerable"
+    }
+]
