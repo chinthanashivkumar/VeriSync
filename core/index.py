@@ -5,25 +5,26 @@ Owner: P2 (index/search/evaluation)
 Purpose:
 Build the search index from the real VTU circulars in data/circulars:
 parse_pdf -> extract_metadata -> chunk_document, with parsed pages cached
-in store/parsed so each PDF is processed only once.
+in store/parsed so each PDF is processed only once. Also builds dense
+(embedding) vectors for the clauses, cached in store/embeddings.npy.
 """
 import json
 import re
 import time
 from pathlib import Path
 
+import numpy as np
 from rank_bm25 import BM25Okapi
 
 from core.parser import parse_pdf
 from core.metadata import extract_metadata
 from core.chunker import chunk_document
 
-# TODO [P2]: Dense embeddings via sentence-transformers + ChromaDB
-# TODO [P2]: Persist the BM25 index itself to store/
-
 ROOT = Path(__file__).resolve().parent.parent
 PDF_DIR = ROOT / "data" / "circulars"
 PARSED_DIR = ROOT / "store" / "parsed"
+EMB_PATH = ROOT / "store" / "embeddings.npy"
+MODEL_NAME = "all-MiniLM-L6-v2"
 
 STOP_WORDS = {"a", "an", "the", "to", "of", "on", "in", "is", "are", "at",
               "for", "and", "or", "be", "will", "by", "from", "with", "all"}
@@ -112,13 +113,45 @@ def build_index(clauses):
 
 
 def get_index():
-    """Build the index once, then reuse it on every search."""
+    """Build the BM25 index once, then reuse it on every search."""
     if "index" not in _cache:
         clauses = load_clauses()
         if not clauses:
             raise RuntimeError("0 clauses were built. Check the parse errors above.")
         _cache["index"] = (build_index(clauses), clauses)
     return _cache["index"]
+
+
+_model = None
+
+
+def _get_model():
+    """Load the sentence-transformer model once."""
+    global _model
+    if _model is None:
+        from sentence_transformers import SentenceTransformer
+        _model = SentenceTransformer(MODEL_NAME)
+    return _model
+
+
+def get_embeddings():
+    """Return (clause_vectors, model). Vectors are saved in store/ once."""
+    if "emb" not in _cache:
+        _, clauses = get_index()
+        model = _get_model()
+        if EMB_PATH.exists():
+            emb = np.load(EMB_PATH)
+        else:
+            texts = [c["text"] for c in clauses]
+            emb = model.encode(texts, normalize_embeddings=True,
+                               show_progress_bar=False)
+            EMB_PATH.parent.mkdir(parents=True, exist_ok=True)
+            np.save(EMB_PATH, emb)
+        if emb.shape[0] != len(clauses):
+            raise RuntimeError("store/embeddings.npy does not match the clauses. "
+                               "Delete it and run again.")
+        _cache["emb"] = (emb, model)
+    return _cache["emb"]
 
 
 if __name__ == "__main__":
