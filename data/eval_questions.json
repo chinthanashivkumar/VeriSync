@@ -52,5 +52,14 @@
         "circular_no": null,
         "page": null,
         "type": "unanswerable"
+    },
+    {
+        "id": 7,
+        "question": "By what date must suggestions on the revised summer/makeup draft timetable be submitted?",
+        "answer": "on or before 25-08-2026",
+        "file": "2026-08_timetable_02.pdf",
+        "circular_no": "VTU/Exam/QPDS/CW(1)/2026-2027/870",
+        "page": 1,
+        "type": "answerable"
     }
 ]
