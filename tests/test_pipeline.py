@@ -130,3 +130,24 @@ def test_pipeline_stage_invalid_shape_gives_unverified_with_error(monkeypatch):
     assert res["verdict"] == "Unverified"
     assert "error" in res
     assert "extract_claim" in res["error"]
+
+
+def test_known_numbers_ignores_rows_not_hand_verified(tmp_path, monkeypatch):
+    """known_numbers() keeps only rows where source == 'hand_verified'."""
+    temp_csv = tmp_path / "tracking_sheet.csv"
+    temp_csv.write_text(
+        "file name,circular number,issue date,source\n"
+        "sample_verified.pdf,VTU/Exam/QPDS/CW(1)/2026-2027/870,2026-08-22,hand_verified\n"
+        "sample_parser.pdf,VTU/BGM/Reg(E)/PS/Circular/2026-2027/7,2026-08-10,parser\n",
+        encoding="utf-8",
+    )
+
+    monkeypatch.setattr(pipeline, "_TRACKING_SHEET_PATH", temp_csv)
+    pipeline.known_numbers.cache_clear()
+    try:
+        nums = pipeline.known_numbers()
+    finally:
+        pipeline.known_numbers.cache_clear()
+
+    assert nums == {"vtu/exam/qpds/cw(1)/2026-2027/870"}
+    assert "vtu/bgm/reg(e)/ps/circular/2026-2027/7" not in nums

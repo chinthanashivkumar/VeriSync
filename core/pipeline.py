@@ -34,6 +34,8 @@ def known_numbers() -> Optional[Set[str]]:
                 return None
             numbers: Set[str] = set()
             for row in reader:
+                if (row.get("source") or "").strip() != "hand_verified":
+                    continue
                 norm = normalize_number(row.get("circular number"))
                 if norm:
                     numbers.add(norm)
