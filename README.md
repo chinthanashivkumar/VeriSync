@@ -85,3 +85,12 @@ streamlit run app.py
 
 ## Data Management
 Official circular PDFs must be stored inside `data/circulars/`. Raw PDFs and circular scans are excluded by `.gitignore` and must never be committed to git.
+
+## Embedding model
+
+Model: sentence-transformers/all-MiniLM-L6-v2
+
+- Downloaded from Hugging Face on first use, so the first run needs internet.
+- Cached afterwards under C:\Users\ASUS\.cache\huggingface\hub.
+- Vectors are saved to store/embeddings.npy. Delete that file if the clauses change.
+- Harmless Windows warnings: symlinks and unauthenticated Hugging Face requests.
