@@ -27,6 +27,8 @@ def _init_llm_warmup() -> bool:
     try:
         from core.index import get_index
         get_index()
+        from core.index import get_embeddings
+        get_embeddings()
     except Exception:
         pass
     try:
