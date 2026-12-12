@@ -43,11 +43,31 @@ st.write(
     "Paste forwarded VTU circular text or WhatsApp message below to verify its authenticity against official circulars."
 )
 
-# Manage input in session_state for example buttons
+with st.sidebar:
+    st.header("How It Works")
+    st.markdown(
+        "1. **Extract Claim**: Identify the exam, dates, and circular number from the notice.\n"
+        "2. **Search Circulars**: Retrieve relevant excerpts from collected VTU circulars.\n"
+        "3. **Verify & Check**: Compare the claim against retrieved excerpts and run rule checks."
+    )
+    st.header("Verdict Meanings")
+    st.markdown(
+        "- **Verified**: An official circular supports the claim and no hard warnings were found.\n"
+        "- **Contradicted**: An official circular contradicts the claim.\n"
+        "- **Unverified**: No matching official circular was found, or a hard warning or error occurred."
+    )
+    st.caption("Prototype. Checks against collected VTU circulars only.")
+
+# Manage input in session_state for example buttons and Clear button
 if "notice_text" not in st.session_state:
     st.session_state["notice_text"] = (
         "VTU Notification: 3rd sem examinations scheduled from 5th Dec are postponed to 12th Dec 2026."
     )
+
+
+def _clear_notice() -> None:
+    st.session_state["notice_text"] = ""
+
 
 # Three example buttons
 st.write("Or try an example notice:")
@@ -74,17 +94,25 @@ with col_ex3:
 # Text area input
 message = st.text_area(
     "Forwarded Notice Text:",
-    value=st.session_state["notice_text"],
     height=150,
+    key="notice_text",
     help="Paste the full text of the forwarded notice or circular excerpt.",
 )
 
-if st.button("Verify Notice", type="primary"):
+col_verify, col_clear = st.columns([3, 1])
+with col_verify:
+    verify_clicked = st.button("Verify Notice", type="primary")
+with col_clear:
+    st.button("Clear", on_click=_clear_notice)
+
+if verify_clicked:
     if not message.strip():
         st.warning("Please paste or type a notice text first.")
+    elif len(message) > 3000:
+        st.warning("Notice text is over 3000 characters. Please shorten it before verifying.")
     else:
         try:
-            with st.spinner("Analyzing notice and checking evidence..."):
+            with st.spinner("Checking official circulars..."):
                 result = verify_notice(message)
         except Exception as exc:
             result = {
@@ -101,6 +129,8 @@ if st.button("Verify Notice", type="primary"):
             st.error(f"⚠️ Pipeline Error: {result['error'] or 'Unknown error'}")
 
         verdict = result.get("verdict", "Unverified")
+        evidence = result.get("evidence", {})
+        cited_circular = evidence.get("circular_no")
 
         # Green/red/yellow status box
         if verdict == "Verified":
@@ -110,18 +140,33 @@ if st.button("Verify Notice", type="primary"):
         else:
             st.warning("### Verdict: UNVERIFIED\nNo official circular found to confirm this claim, or suspicious elements detected.")
 
+        # Plain-English sentence built only from verdict and evidence.circular_no
+        if verdict == "Verified":
+            if cited_circular:
+                st.write(f"The claim matches the cited circular ({cited_circular}).")
+            else:
+                st.write("The claim matches the cited circular.")
+        elif verdict == "Contradicted":
+            if cited_circular:
+                st.write(f"The claim does not match the cited circular ({cited_circular}).")
+            else:
+                st.write("The claim does not match the cited circular.")
+        else:
+            st.write("No matching official circular was found, and this does not mean the notice is fake.")
+
         # Caption required by guidelines
         st.caption("Unverified does not mean fake.")
 
         # Forgery Flags
         flags = result.get("flags", [])
         if flags:
-            st.subheader("🚩 Detected Flags")
+            st.subheader("Warnings")
             for flag in flags:
                 severity = flag.get("severity", "soft").upper()
                 rule = flag.get("rule", "Unknown")
                 detail = flag.get("detail", "")
                 st.caption(f"**[{severity}] {rule}**: {detail}")
+            st.caption("Soft warnings are only hints; hard warnings mean something is clearly wrong.")
 
         # Extracted Claim JSON
         st.subheader("📋 Extracted Claim")
@@ -129,7 +174,6 @@ if st.button("Verify Notice", type="primary"):
 
         # Evidence Details
         st.subheader("📑 Evidence")
-        evidence = result.get("evidence", {})
         col1, col2, col3 = st.columns(3)
         col1.metric("Circular No", evidence.get("circular_no") or "None")
         col2.metric("Source File", evidence.get("file") or "None")
