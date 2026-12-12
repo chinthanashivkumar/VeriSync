@@ -64,17 +64,16 @@ _GENERIC_EXAM_WORDS = {
     "scheduled",
 }
 
-_SYSTEM_PROMPT = """Extract explicit facts from a forwarded VTU notice as one JSON object with keys:
-"event", "exam", "new_date", "circular_no", "issuer", "notice_date".
+_SYSTEM_PROMPT = """Extract explicit notice facts as compact single-line JSON (omit null/missing keys) from:
+"event","exam","new_date","circular_no","issuer","notice_date".
 Rules:
-- Use ONLY facts explicitly in the text; use null when missing. Never guess.
-- If the message denies, negates, or debunks a rumour (e.g. "NOT postponed", "not cancelled", "no postponement", "never rescheduled", "rumours ... are false"), NEVER set "event" to "postponement", "cancellation", or "reschedule"; use null or a negated phrase like "no postponement" / "not cancelled", and do NOT invent a date.
-- "circular_no": preserve the full identifier verbatim (including slashes, brackets, parentheses, and year, e.g. "VTU/Exam/QPDS/CW(1)/2026-2027/870").
-- "exam": explicit semester/course/exam name (e.g. "3rd sem", "1st/2nd sem", "5th semester BE"), or null if absent. NEVER put a circular number, reference ID, or date in "exam".
-- "new_date": revised/postponed/effective date in YYYY-MM-DD, or null.
-- "notice_date": explicit issue date only (e.g. "Notice dated", "Circular dated", "Issued on", "Date of issue", "Dated:") in YYYY-MM-DD, or null. NEVER use postponed, scheduled, or exam dates as notice_date.
-- "event": short action/topic (e.g. "postponement", "cancellation", "timetable", "application"), or null if negated/unclear.
-- "issuer": explicitly named authority (e.g. "VTU"), or null."""
+- Use ONLY explicit facts; never guess.
+- If negated/rumour-denial ("NOT postponed","false"), never set positive event/new_date.
+- "circular_no": verbatim ID. "exam": semester/course only, never ID/date.
+- "new_date": revised exam/effective YYYY-MM-DD.
+- "notice_date": explicit issue date ONLY ("Notice dated","Dated:") YYYY-MM-DD.
+- "event": e.g. "postponement","cancellation","timetable","application".
+- "issuer": explicitly named university/authority."""
 
 _DATE_FORMATS = (
     "%Y-%m-%d",
@@ -145,7 +144,7 @@ _NOTICE_DATE_PATTERNS = (
         re.IGNORECASE,
     ),
     re.compile(
-        rf"(?:^|[\n,;])\s*Date\s*[:\-]\s*({_DATE_TOKEN_PATTERN})",
+        rf"\bDate\s*[:\-]\s*({_DATE_TOKEN_PATTERN})",
         re.IGNORECASE,
     ),
 )
@@ -154,24 +153,58 @@ _NON_ISSUE_DATE_PREFIX_RE = re.compile(
     r"(?:\b(?:postpon(?:ed|ement|ing)|reschedul(?:ed|e|ing)|prepon(?:ed|ement)|"
     r"defer(?:red|ral)|shift(?:ed|ing)|extended|moved|"
     r"(?:originally\s+|earlier\s+|previously\s+)?scheduled|will\s+be\s+held|"
-    r"commencing|effective|last\s+date|exam(?:ination)?\s+date)"
-    r"(?:\s+(?:to|till|until|on|for|from|is))*\s+"
+    r"commencing|effective|last\s+date|exam(?:ination)?\s+date|revised(?:\s+examination)?\s+date)"
+    r"(?:\s+(?:to|till|until|on|for|from|is)|[:\-])*\s+"
     r"(?:(?:next\s+)?(?:Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday)\s+)?$"
-    r"|\bfrom\s+$)",
+    r"|\bfrom\s+$"
+    r"|\b(?:approval|letter|meeting|proceedings|minutes|ref(?:erence)?|ugc)\b[^.\n]{0,60}?\b(?:dated|dt\.?)\s*[:\-]?\s*$)",
+    re.IGNORECASE,
+)
+
+_REVISED_EXAM_DATE_RE = re.compile(
+    rf"(?:"
+    rf"\b(?:postponed|rescheduled|preponed|deferred|shifted|extended)"
+    rf"(?:\s+from\s+{_DATE_TOKEN_PATTERN})?"
+    rf"\s+(?:to|till|until|on)\s*"
+    rf"|\bscheduled\s+(?:for|on|from)\s+{_DATE_TOKEN_PATTERN}\s+(?:to|till|until)\s*"
+    rf"|\b(?:revised(?:\s+examination)?\s+date(?:\s+is)?)"
+    rf"\s+(?:to|till|until|on|from)?\s*"
+    rf"|\b(?:postponed|rescheduled|preponed|deferred|shifted|revised)[^.\n;]{{0,60}}?\bwill\s+be\s+held\s+on\s*"
+    rf")({_DATE_TOKEN_PATTERN})",
+    re.IGNORECASE,
+)
+
+_COMMENCEMENT_DATE_RE = re.compile(
+    rf"(?:\b(?:will\s+be\s+held\s+on|commencing\s+(?:from|on)|"
+    rf"begin(?:s|ning)?\s+(?:from|on)?|starting\s+(?:from|on)?)\s*)"
+    rf"({_DATE_TOKEN_PATTERN})",
+    re.IGNORECASE,
+)
+
+_DEADLINE_DATE_RE = re.compile(
+    rf"(?:\b(?:last\s+date|deadline)(?:\s+[^.\n]{{0,40}})?\s+is\s*"
+    rf"(?:extended\s+)?(?:to|till|until|on)?\s*)"
+    rf"({_DATE_TOKEN_PATTERN})",
     re.IGNORECASE,
 )
 
 _NEW_DATE_RE = re.compile(
-    rf"\b(?:postponed|rescheduled|preponed|deferred|shifted|extended|"
-    rf"revised(?:\s+examination)?\s+date(?:\s+is)?|will\s+be\s+held\s+on|"
+    rf"(?:"
+    rf"\b(?:postponed|rescheduled|preponed|deferred|shifted|extended)"
+    rf"(?:\s+from\s+{_DATE_TOKEN_PATTERN})?"
+    rf"\s+(?:to|till|until|on)\s*"
+    rf"|\bscheduled\s+(?:for|on|from)\s+{_DATE_TOKEN_PATTERN}\s+(?:to|till|until)\s*"
+    rf"|\b(?:revised(?:\s+examination)?\s+date(?:\s+is)?|will\s+be\s+held\s+on|"
     rf"commencing\s+(?:from|on)|last\s+date(?:\s+[^.\n]{{0,40}})?\s+is)"
-    rf"\s+(?:to|till|until|on|from)?\s*({_DATE_TOKEN_PATTERN})",
+    rf"\s+(?:to|till|until|on|from)?\s*"
+    rf")({_DATE_TOKEN_PATTERN})",
     re.IGNORECASE,
 )
 
 _OLD_DATE_RE = re.compile(
-    rf"\b(?:originally\s+|earlier\s+|previously\s+)?scheduled\s+"
-    rf"(?:for|on|from)\s*({_DATE_TOKEN_PATTERN})",
+    rf"(?:\b(?:originally\s+|earlier\s+|previously\s+)?scheduled\s+(?:for|on|from)\s*"
+    rf"|\b(?:postponed|rescheduled|preponed|deferred|shifted)\s+from\s*)"
+    rf"({_DATE_TOKEN_PATTERN})",
     re.IGNORECASE,
 )
 
@@ -192,6 +225,72 @@ _POSITIVE_EVENTS = {
     "auto-promotion",
 }
 
+_MIXED_NEGATION_OR_AMBIGUOUS_RE = re.compile(
+    r"\b(?:not\s+fake|however|instead|actually|rather|clarification|"
+    r"neither\b[^.\n]{0,40}\bnor|ignore\s+forwarded)\b",
+    re.IGNORECASE,
+)
+
+_RUMOUR_DENIAL_LABEL_RE = re.compile(
+    r"\b(?:rumou?rs?|fake|hoax|false|baseless|untrue|misleading|fabricated|incorrect|wrong)\b",
+    re.IGNORECASE,
+)
+
+_UNCHANGED_LABEL_RE = re.compile(
+    r"\b(?:remain(?:s)?\s+unchanged|as\s+scheduled|as\s+per\s+schedule|"
+    r"no\s+change(?:\s+in\s+(?:the\s+)?(?:exam(?:ination)?\s+)?schedule)?)\b",
+    re.IGNORECASE,
+)
+
+_NO_DECISION_LABEL_RE = re.compile(
+    r"\b(?:no\s+(?:final\s+)?decision(?:\s+has\s+been\s+taken)?|"
+    r"decision\s+(?:pending|awaited)|yet\s+to\s+be\s+decided|no\s+official\s+confirmation|"
+    r"(?:dates?|schedule)\s+(?:(?:is|are)\s+)?(?:not\s+(?:yet\s+)?|un)confirmed)\b",
+    re.IGNORECASE,
+)
+
+_AMBIGUOUS_HEDGE_CLAIM_RE = re.compile(
+    r"\b(?:may|might|could)\s+(?:also\s+)?be\s+(?:postpon(?:ed|ing)|cancell?(?:ed|ing)|reschedul(?:ed|ing))\b"
+    r"|\b(?:dates?|schedule)\s+(?:(?:is|are)\s+)?(?:not\s+(?:yet\s+)?|un)confirmed\b",
+    re.IGNORECASE,
+)
+
+_AFFIRMATIVE_POSTPONE_RE = re.compile(
+    r"(?<!\bnot\s)(?<!\bnever\s)(?<!\bno\s)\b(?:postpon(?:ed|ement)|reschedul(?:ed|ing)|"
+    r"prepon(?:ed|ement)|defer(?:red|ral)|shift(?:ed|ing))\b",
+    re.IGNORECASE,
+)
+
+_PRIMARY_POSTPONE_NEG_RE = re.compile(
+    r"\b(?:not|never|no)\s+(?:\w+\s+){0,3}"
+    r"(?:postpon(?:ed|ement|ing)|reschedul(?:ed|ing)|prepon(?:ed|ement)|defer(?:red|ral)|shift(?:ed|ing))\b"
+    r"|\b(?:postponement|rescheduling)\s+(?:is\s+|was\s+|has\s+been\s+)?(?:denied|rejected|refused|withdrawn|revoked|false)\b",
+    re.IGNORECASE,
+)
+
+_CONTRASTIVE_NOT_QUAL_RE = re.compile(
+    r"(?:"
+    r"(?:[,;(]|\band\b|\bbut\b)\s*(?:(?:are|is|was|were|have\s+been)\s+)?"
+    r"\bnot\s+(?:cancell?(?:ed|ation)|withdrawn|revoked)\b\)?"
+    r"|(?:[,;(]|\band\b|\bbut\b)\s*\bcancell?(?:ed|ation)\s+(?:is\s+|was\s+)?(?:denied|rejected|ruled\s+out|false)\b\)?"
+    r"|\b(?:not\s+(?:cancell?(?:ed|ation)|withdrawn|revoked)|"
+    r"(?:cancell?(?:ed|ation)|withdrawal|revocation)\s+(?:is\s+|was\s+)?(?:denied|rejected|ruled\s+out|false))\b"
+    r"(?=\s*(?:[,;]|\bbut\b|\bwhile\b|\band\b)\s*(?:only\s+)?[^\n.]{0,50}?"
+    r"(?:postpon(?:ed|ement)|reschedul(?:ed|ing)|prepon(?:ed|ement)|defer(?:red|ral)|shift(?:ed|ing)))"
+    r")",
+    re.IGNORECASE,
+)
+
+_NEGATED_EVENT_LABEL_MAP = {
+    "postponement": "no postponement",
+    "cancellation": "not cancelled",
+    "reschedule": "not rescheduled",
+    "auto-promotion": "no auto-promotion",
+    "revaluation": "no revaluation",
+    "timetable": "no timetable change",
+    "application": "no application change",
+}
+
 _REF_NO_LABEL_RE = re.compile(
     r"\b(?:Circular|Ref\.?|Reference|Letter|Notice|Notification)\s+No\.?\b"
     r"|\bNo\.\s*(?=[A-Z0-9])",
@@ -207,28 +306,43 @@ _NEGATION_OR_RUMOUR_RE = re.compile(
     r"|(?:are|is|was|were|have|has|had|will|shall|would|should|could|do|does|did)\s+(?:not|never)\b"
     r"|(?:is|are|was|were)\s+(?:incorrect|wrong|not\s+true)\b"
     r"|without\s+(?:any\s+)?(?:postponement|cancellation|rescheduling|change)"
+    r"|no\s+(?:final\s+)?decision(?:\s+has\s+been\s+taken)?|yet\s+to\s+be\s+decided|no\s+official\s+confirmation"
+    r"|(?:dates?|schedule)\s+(?:(?:is|are)\s+)?(?:not\s+(?:yet\s+)?|un)confirmed"
+    r"|(?:postponement|cancellation|rescheduling)\s+(?:is\s+|was\s+|has\s+been\s+)?(?:denied|rejected|refused|withdrawn|revoked)"
     r"|remain(?:s)?\s+unchanged|as\s+scheduled|as\s+per\s+schedule"
     r"|rumou?rs?|fake|hoax|false|baseless|untrue|misleading|fabricated|clarification|ignore\s+forwarded"
     r")\b",
     re.IGNORECASE,
 )
 
-_ORDINAL_SEM = r"(?:1st|2nd|3rd|[4-8]th|I{1,3}|IV|VI{0,3})"
+_ORDINAL_SEM = (
+    r"(?:1st|2nd|3rd|[4-8]th|first|second|third|fourth|fifth|sixth|seventh|eighth|"
+    r"I{1,3}|IV|VI{0,3})"
+)
+_DEGREE_PHRASE = (
+    r"(?:B\.?\s*E\.?|B\.?\s*Tech|BTech|B\.?\s*Arch|B\.?\s*Pharm(?:a)?|BPharm(?:a)?|"
+    r"B\.?\s*Voc|BVoc|M\.?\s*Tech|MTech|M\.?\s*Arch|M\.?\s*Pharm(?:a)?|MPharm(?:a)?|"
+    r"Pharm\.?\s*D|PharmD|MBA|MCA)"
+)
 _COMPOUND_SEM_BODY = (
     rf"{_ORDINAL_SEM}(?:\s*(?:/|&|,|\band\b|\bto\b)\s*{_ORDINAL_SEM})*"
-    rf"\s*sem(?:ester)?"
-    rf"(?:\s+(?:B\.?E\.?|B\.?Tech|BTech|B\.?Arch|M\.?Tech|MTech|MBA|MCA))?"
+    rf"\s*sem(?:ester)?s?"
+    rf"(?:\s+{_DEGREE_PHRASE})?"
 )
 _COMPOUND_SEM_FULL_RE = re.compile(rf"^{_COMPOUND_SEM_BODY}$", re.IGNORECASE)
 
 _EXAM_PATTERNS = (
     re.compile(rf"\b({_COMPOUND_SEM_BODY})\b", re.IGNORECASE),
     re.compile(
+        rf"\b(sem(?:ester)?\s+{_ORDINAL_SEM}(?:\s+{_DEGREE_PHRASE})?)\b",
+        re.IGNORECASE,
+    ),
+    re.compile(
         r"\b(all\s+(?:engineering\s+)?semester(?:\s+examinations?)?)\b",
         re.IGNORECASE,
     ),
     re.compile(
-        r"\b((?:B\.?E\.?(?:\s*/\s*B\.?Tech)?|B\.?Tech|BTech|B\.?Arch|M\.?Tech|MTech|MBA|MCA)"
+        rf"\b((?:B\.?\s*E\.?(?:\s*/\s*B\.?\s*Tech)?|{_DEGREE_PHRASE})"
         r"(?:\s+(?:regular|supplementary|backlog|practical|revaluation))?"
         r"\s+exam(?:ination)?s?)\b",
         re.IGNORECASE,
@@ -240,10 +354,17 @@ _EXAM_PATTERNS = (
 )
 
 _EXAM_CUE_RE = re.compile(
-    r"\b(?:sem(?:ester)?|b\.?\s*e\.?|b\.?\s*tech|b\.?\s*arch|m\.?\s*tech|"
-    r"mba|mca|practical|supplementary|backlog|revaluation)\b",
+    r"\b(?:sem(?:ester)?|b\.\s*e\.?|b\.?\s*tech|b\.?\s*arch|"
+    r"b\.?\s*pharma?|bpharma?|b\.?\s*voc|bvoc|m\.?\s*tech|m\.?\s*pharma?|mpharma?|"
+    r"pharm\.?\s*d|pharmd|mba|mca|practical|supplementary|backlog|revaluation)\b",
     re.IGNORECASE,
 )
+_BE_UPPER_EXAM_RE = re.compile(r"\bB\.?\s*E\.?\b")
+
+
+def _has_exam_cue(text: str) -> bool:
+    """Return True if text mentions an exam degree/semester/mode, ignoring verb 'be'."""
+    return bool(_EXAM_CUE_RE.search(text) or _BE_UPPER_EXAM_RE.search(text))
 
 _ISSUER_RE = re.compile(
     r"\bVTU\b|Visvesvaraya\s+Technological\s+University",
@@ -392,8 +513,14 @@ def _mask_non_exam_tokens(message: str, circular_no: Optional[str]) -> str:
 
 
 def _has_negation_or_denial(message: str) -> bool:
-    """Return True if message contains negation, denial, or rumour cues about an event."""
+    """Return True if message denies/debunks an event, preserving positive contrastive statements."""
     cleaned = _REF_NO_LABEL_RE.sub(" ", message)
+    if (
+        _AFFIRMATIVE_POSTPONE_RE.search(cleaned)
+        and not _PRIMARY_POSTPONE_NEG_RE.search(cleaned)
+        and not _AMBIGUOUS_HEDGE_CLAIM_RE.search(cleaned)
+    ):
+        cleaned = _CONTRASTIVE_NOT_QUAL_RE.sub(" ", cleaned)
     return bool(_NEGATION_OR_RUMOUR_RE.search(cleaned))
 
 
@@ -431,17 +558,28 @@ def _extract_claim_deterministic(message: str) -> tuple[ExtractedClaim, str]:
     if issue_dates:
         claim["notice_date"] = issue_dates[0]
 
-    new_match = _NEW_DATE_RE.search(message)
+    for pattern, label in _EVENT_KEYWORDS:
+        if pattern.search(message):
+            claim["event"] = label
+            break
+
+    if claim["event"] in {"postponement", "cancellation", "reschedule"}:
+        new_match = _REVISED_EXAM_DATE_RE.search(message)
+        if not new_match and not _DEADLINE_DATE_RE.search(message):
+            # Allow simple exam-date fallback (e.g. "will be held on <date>") when not a deadline.
+            held_match = re.search(
+                rf"\bwill\s+be\s+held\s+on\s*({_DATE_TOKEN_PATTERN})",
+                message,
+                re.IGNORECASE,
+            )
+            new_match = held_match
+    else:
+        new_match = _NEW_DATE_RE.search(message)
     if new_match:
         claim["new_date"] = _normalize_iso_date(new_match.group(1))
 
     if _ISSUER_RE.search(message):
         claim["issuer"] = "VTU"
-
-    for pattern, label in _EVENT_KEYWORDS:
-        if pattern.search(message):
-            claim["event"] = label
-            break
 
     masked = _mask_non_exam_tokens(message, circular_no)
     for pattern in _EXAM_PATTERNS:
@@ -456,19 +594,8 @@ def _extract_claim_deterministic(message: str) -> tuple[ExtractedClaim, str]:
     return claim, masked
 
 
-def _is_deterministic_sufficient(
-    message: str, masked: str, det_claim: ExtractedClaim
-) -> bool:
-    """Return True when deterministic extraction covers all explicit claim signals."""
-    if _has_negation_or_denial(message):
-        return False
-
-    if not det_claim["event"]:
-        return False
-
-    if det_claim["exam"] is None and _EXAM_CUE_RE.search(masked):
-        return False
-
+def _has_unaccounted_dates(message: str, det_claim: ExtractedClaim) -> bool:
+    """Return True if message contains dates not accounted for by deterministic fields."""
     accounted_dates = set()
     if det_claim["notice_date"]:
         accounted_dates.add(det_claim["notice_date"])
@@ -478,12 +605,62 @@ def _is_deterministic_sufficient(
         old_iso = _normalize_iso_date(m.group(1))
         if old_iso:
             accounted_dates.add(old_iso)
+    return bool(_extract_dates_in_message(message) - accounted_dates)
 
-    unaccounted_dates = _extract_dates_in_message(message) - accounted_dates
-    if unaccounted_dates:
+
+def _is_deterministic_sufficient(
+    message: str, masked: str, det_claim: ExtractedClaim
+) -> bool:
+    """Return True when deterministic extraction covers all explicit claim signals."""
+    if _has_negation_or_denial(message) or _AMBIGUOUS_HEDGE_CLAIM_RE.search(message):
+        return False
+    if re.search(
+        r"\b(?:pending\s+(?:approval|ratification|confirmation)|awaiting\s+(?:approval|ratification|confirmation)|subject\s+to\s+approval)\b",
+        message,
+        re.IGNORECASE,
+    ):
         return False
 
-    return True
+    if not det_claim["event"] and not (det_claim["circular_no"] and det_claim["notice_date"]):
+        return False
+
+    if det_claim["exam"] is None and _has_exam_cue(masked):
+        return False
+
+    return not _has_unaccounted_dates(message, det_claim)
+
+
+def _derive_negated_event_label(message: str, det_event: Optional[str]) -> Optional[str]:
+    """Map unambiguous denial/rumour messages to a safe non-positive event label."""
+    if _NO_DECISION_LABEL_RE.search(message):
+        return "no decision"
+    if _RUMOUR_DENIAL_LABEL_RE.search(message):
+        return "false rumour"
+    if _UNCHANGED_LABEL_RE.search(message):
+        return "no change"
+    if det_event and det_event in _NEGATED_EVENT_LABEL_MAP:
+        return _NEGATED_EVENT_LABEL_MAP[det_event]
+    return None
+
+
+def _is_deterministic_negation_sufficient(
+    message: str, masked: str, det_claim: ExtractedClaim
+) -> bool:
+    """Return True when a negated/denial notice can be extracted safely without LLM."""
+    if not _has_negation_or_denial(message):
+        return False
+    if _MIXED_NEGATION_OR_AMBIGUOUS_RE.search(message):
+        return False
+    if det_claim["exam"] is None and _has_exam_cue(masked):
+        return False
+    if det_claim["issuer"] is None and re.search(r"\bUniversity\b", message, re.IGNORECASE):
+        return False
+
+    label = _derive_negated_event_label(message, det_claim["event"])
+    if not label:
+        return False
+
+    return not _has_unaccounted_dates(message, det_claim)
 
 
 def extract_claim(message: str) -> ExtractedClaim:
@@ -517,6 +694,17 @@ def extract_claim(message: str) -> ExtractedClaim:
         if not is_negated and _is_deterministic_sufficient(message, masked, det_claim):
             det_claim["is_negated"] = False
             return det_claim
+        if is_negated and _is_deterministic_negation_sufficient(message, masked, det_claim):
+            neg_label = _derive_negated_event_label(message, det_claim["event"])
+            return {
+                "event": neg_label,
+                "exam": det_claim["exam"],
+                "new_date": None,
+                "circular_no": det_claim["circular_no"],
+                "issuer": det_claim["issuer"],
+                "notice_date": det_claim["notice_date"],
+                "is_negated": True,
+            }
 
         prompt = f"Notice:\n{message.strip()}"
         raw_result = chat_json(prompt=prompt, system_prompt=_SYSTEM_PROMPT)
@@ -524,10 +712,13 @@ def extract_claim(message: str) -> ExtractedClaim:
         claim = _empty_claim()
         claim["is_negated"] = bool(is_negated)
 
+        is_hedged = bool(_AMBIGUOUS_HEDGE_CLAIM_RE.search(message))
         llm_event = _clean_text(raw_result.get("event"))
         if is_negated:
             if llm_event and llm_event.lower() not in _POSITIVE_EVENTS:
                 claim["event"] = llm_event
+        elif is_hedged:
+            claim["event"] = llm_event
         else:
             claim["event"] = llm_event or det_claim["event"]
 
@@ -548,6 +739,8 @@ def extract_claim(message: str) -> ExtractedClaim:
         if is_negated:
             if llm_event and llm_event.lower() not in _POSITIVE_EVENTS:
                 claim["new_date"] = llm_new_date
+        elif is_hedged:
+            claim["new_date"] = llm_new_date
         else:
             claim["new_date"] = llm_new_date or det_claim["new_date"]
 

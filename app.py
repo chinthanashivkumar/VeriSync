@@ -2,7 +2,16 @@
 VeriSync Streamlit Application.
 Web interface to verify forwarded VTU notices.
 """
+import os
 import streamlit as st
+
+_HF_CACHE_DIR = os.path.expanduser(
+    "~/.cache/huggingface/hub/models--sentence-transformers--all-MiniLM-L6-v2"
+)
+if os.path.isdir(_HF_CACHE_DIR):
+    os.environ.setdefault("HF_HUB_OFFLINE", "1")
+
+from core import llm
 from core.pipeline import verify_notice
 
 st.set_page_config(
@@ -10,6 +19,24 @@ st.set_page_config(
     page_icon="🔍",
     layout="centered",
 )
+
+
+@st.cache_resource(show_spinner=False)
+def _init_llm_warmup() -> bool:
+    """Warm up the Ollama model and preload the retrieval index once per server process."""
+    try:
+        from core.index import get_index
+        get_index()
+    except Exception:
+        pass
+    try:
+        llm.warmup_model()
+        return True
+    except Exception:
+        return False
+
+
+_init_llm_warmup()
 
 st.title("VeriSync: Is this VTU notice real?")
 st.write(
