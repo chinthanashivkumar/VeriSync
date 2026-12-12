@@ -118,6 +118,23 @@ def verify_notice(message: str) -> Dict[str, Any]:
             "reason": "no_claim_fields",
         }
 
+    has_fact = bool(claim.get("circular_no") or claim.get("new_date"))
+    if not has_fact:
+        return {
+            "verdict": "Unverified",
+            "claim": claim,
+            "evidence": {
+                "result": "not_found",
+                "circular_no": None,
+                "file": None,
+                "page": None,
+                "clause": None,
+            },
+            "flags": [],
+            "hits": [],
+            "reason": "insufficient_claim",
+        }
+
     # Stage 2: Search evidence
     try:
         query = build_query(claim, message)

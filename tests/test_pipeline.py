@@ -10,7 +10,7 @@ def test_pipeline_supports_no_flags_gives_verified(monkeypatch):
     monkeypatch.setattr(
         pipeline,
         "extract_claim",
-        lambda msg: {"circular_no": None, "new_date": None, "event": "exam"},
+        lambda msg: {"circular_no": None, "new_date": "2026-12-15", "event": "exam"},
     )
     monkeypatch.setattr(
         pipeline,
@@ -34,7 +34,7 @@ def test_pipeline_contradicts_gives_contradicted(monkeypatch):
     monkeypatch.setattr(
         pipeline,
         "extract_claim",
-        lambda msg: {"circular_no": None, "new_date": None, "event": "exam"},
+        lambda msg: {"circular_no": None, "new_date": "2026-12-15", "event": "exam"},
     )
     monkeypatch.setattr(
         pipeline,
@@ -57,7 +57,7 @@ def test_pipeline_not_found_gives_unverified(monkeypatch):
     monkeypatch.setattr(
         pipeline,
         "extract_claim",
-        lambda msg: {"circular_no": None, "new_date": None, "event": "exam"},
+        lambda msg: {"circular_no": None, "new_date": "2026-12-15", "event": "exam"},
     )
     monkeypatch.setattr(pipeline, "search", lambda q: [])
     monkeypatch.setattr(
@@ -107,7 +107,7 @@ def test_pipeline_stage_raises_gives_unverified_with_error(monkeypatch):
     monkeypatch.setattr(
         pipeline,
         "extract_claim",
-        lambda msg: {"circular_no": None, "new_date": None, "event": "exam"},
+        lambda msg: {"circular_no": None, "new_date": "2026-12-15", "event": "exam"},
     )
     monkeypatch.setattr(pipeline, "search", broken_search)
 
@@ -216,15 +216,79 @@ def test_empty_claim_skips_search_and_verify(monkeypatch):
     assert verify_called is False
 
 
-def test_claim_with_event_still_follows_normal_flow(monkeypatch):
-    """Claim with event set proceeds normally to search, verify, and decide."""
+def test_event_only_claim_is_unverified(monkeypatch):
+    """Event-only claim (no circular_no or new_date) returns Unverified / insufficient_claim and skips search & verify."""
+    search_called = False
+    verify_called = False
+
+    def fake_search(q):
+        nonlocal search_called
+        search_called = True
+        return [{"text": "Some circular text", "score": 0.9}]
+
+    def fake_verify(claim, hits):
+        nonlocal verify_called
+        verify_called = True
+        return {"result": "supports", "clause": "Some clause"}
+
+    monkeypatch.setattr(
+        pipeline,
+        "extract_claim",
+        lambda msg: {
+            "event": "application",
+            "circular_no": None,
+            "new_date": None,
+            "issuer": None,
+        },
+    )
+    monkeypatch.setattr(pipeline, "search", fake_search)
+    monkeypatch.setattr(pipeline, "verify", fake_verify)
+
+    res = pipeline.verify_notice("Application notice without number or date")
+    assert res["verdict"] == "Unverified"
+    assert res.get("reason") == "insufficient_claim"
+    assert search_called is False
+    assert verify_called is False
+
+
+def test_made_up_anna_notice_is_unverified(monkeypatch):
+    """Made-up Anna University notice with only event='application' must return Unverified even if verifier supports."""
+    monkeypatch.setattr(
+        pipeline,
+        "extract_claim",
+        lambda msg: {
+            "event": "application",
+            "circular_no": None,
+            "new_date": None,
+            "issuer": None,
+        },
+    )
+    monkeypatch.setattr(
+        pipeline,
+        "search",
+        lambda q: [{"text": "Official VTU application circular", "score": 0.9}],
+    )
+    monkeypatch.setattr(
+        pipeline,
+        "verify",
+        lambda claim, hits: {"result": "supports", "clause": "Official clause"},
+    )
+
+    res = pipeline.verify_notice(
+        "Anna University announces semester tuition fee refund applications through the student finance portal."
+    )
+    assert res["verdict"] == "Unverified"
+
+
+def test_claim_with_number_still_follows_normal_flow(monkeypatch):
+    """Claim with circular_no and new_date proceeds normally to search, verify, and decide."""
     monkeypatch.setattr(
         pipeline,
         "extract_claim",
         lambda msg: {
             "event": "postponement",
-            "circular_no": None,
-            "new_date": None,
+            "circular_no": "VTU/Exam/QPDS/CW(1)/2026-2027/870",
+            "new_date": "2026-12-15",
         },
     )
     monkeypatch.setattr(
@@ -238,5 +302,7 @@ def test_claim_with_event_still_follows_normal_flow(monkeypatch):
         lambda claim, hits: {"result": "supports", "clause": "Exams postponed"},
     )
 
-    res = pipeline.verify_notice("Exams are postponed")
+    res = pipeline.verify_notice(
+        "VTU/Exam/QPDS/CW(1)/2026-2027/870 exams postponed to 2026-12-15"
+    )
     assert res["verdict"] == "Verified"
