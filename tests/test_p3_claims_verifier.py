@@ -3994,6 +3994,348 @@ def test_4837_general_circular_reference_extracts_deterministically(monkeypatch)
     assert c["is_negated"] is False
 
 
+def test_anna_university_fee_refund_never_verified_against_vtu_revaluation(monkeypatch):
+    msg = (
+        "Anna University announces semester tuition fee refund applications "
+        "through the student finance portal."
+    )
+    monkeypatch.setattr(
+        claim_extractor,
+        "chat_json",
+        lambda *a, **kw: {
+            "event": "application",
+            "exam": None,
+            "new_date": None,
+            "circular_no": None,
+            "issuer": None,
+            "notice_date": None,
+        },
+    )
+    claim = claim_extractor.extract_claim(msg)
+    assert claim["issuer"] == "Anna University"
+
+    # Even if LLM hallucinates supports on an unrelated revaluation clause, verifier rejects it.
+    monkeypatch.setattr(
+        verifier,
+        "chat_json",
+        lambda *a, **kw: {"result": "supports", "hit_index": 0},
+    )
+    hits = [
+        {
+            "circular_no": "VTU/EXAM/2026/10",
+            "file": "reval.pdf",
+            "page": 1,
+            "text": "VTU revaluation fee payment instructions for 3rd semester students.",
+        }
+    ]
+    res = verifier.verify(claim, hits)
+    assert res["result"] == "not_found"
+
+
+def test_bare_event_without_anchor_returns_not_found_without_llm(monkeypatch):
+    monkeypatch.setattr(
+        verifier,
+        "chat_json",
+        lambda *a, **kw: pytest.fail("Bare event-only claim should not invoke verifier LLM"),
+    )
+    claim = {
+        "event": "application",
+        "exam": None,
+        "new_date": None,
+        "circular_no": None,
+        "issuer": None,
+        "notice_date": None,
+        "is_negated": False,
+    }
+    hits = [
+        {
+            "circular_no": "VTU/1",
+            "file": "app.pdf",
+            "page": 1,
+            "text": "Application for various documents.",
+        }
+    ]
+    assert verifier.verify(claim, hits)["result"] == "not_found"
+
+
+def test_claim_to_clause_tuition_refund_vs_revaluation_application_rejected(monkeypatch):
+    monkeypatch.setattr(
+        verifier,
+        "chat_json",
+        lambda *a, **kw: {"result": "supports", "hit_index": 0},
+    )
+    claim = {
+        "event": "tuition fee refund application",
+        "exam": "3rd sem",
+        "new_date": None,
+        "circular_no": None,
+        "issuer": "VTU",
+        "notice_date": None,
+        "is_negated": False,
+    }
+    hits = [
+        {
+            "circular_no": "VTU/EXAM/2026/10",
+            "file": "reval.pdf",
+            "page": 1,
+            "text": "VTU 3rd sem revaluation application instructions.",
+        }
+    ]
+    assert verifier.verify(claim, hits)["result"] == "not_found"
+
+
+def test_claim_to_clause_same_uni_different_admin_event_rejected(monkeypatch):
+    monkeypatch.setattr(
+        verifier,
+        "chat_json",
+        lambda *a, **kw: {"result": "supports", "hit_index": 0},
+    )
+    claim = {
+        "event": "convocation certificate application",
+        "exam": "8th sem",
+        "new_date": None,
+        "circular_no": None,
+        "issuer": "VTU",
+        "notice_date": None,
+        "is_negated": False,
+    }
+    hits = [
+        {
+            "circular_no": "VTU/EXAM/2026/20",
+            "file": "ht.pdf",
+            "page": 1,
+            "text": "VTU 8th sem hall ticket application instructions.",
+        }
+    ]
+    assert verifier.verify(claim, hits)["result"] == "not_found"
+
+
+def test_claim_to_clause_unrelated_and_matching_hits_selects_matching(monkeypatch):
+    monkeypatch.setattr(
+        verifier,
+        "chat_json",
+        lambda *a, **kw: {"result": "supports", "hit_index": 1},
+    )
+    claim = claim_extractor.extract_claim(
+        "3rd sem B.E. examinations are postponed to 15.12.2026."
+    )
+    hits = [
+        {
+            "circular_no": "VTU/99",
+            "file": "unrelated.pdf",
+            "page": 1,
+            "text": "Hostel fee payment last date is 15.12.2026.",
+        },
+        {
+            "circular_no": "VTU/100",
+            "file": "match.pdf",
+            "page": 1,
+            "text": "3rd sem B.E. examinations are postponed to 15.12.2026.",
+        },
+    ]
+    res = verifier.verify(claim, hits)
+    assert res["result"] == "supports"
+    assert res["file"] == "match.pdf"
+
+
+@pytest.mark.parametrize(
+    "bad_claim",
+    [
+        None,
+        {},
+        {k: None for k in claim_extractor.CLAIM_FIELDS if k != "is_negated"} | {"is_negated": False},
+        {"event": "application", "exam": None, "new_date": None, "circular_no": None, "issuer": None, "notice_date": None, "is_negated": False},
+        {"event": "application", "exam": "3rd sem", "new_date": None, "circular_no": None, "issuer": "VTU", "notice_date": None, "is_negated": False},
+        {"event": None, "exam": None, "new_date": None, "circular_no": None, "issuer": "Anna University", "notice_date": None, "is_negated": False},
+        {"event": None, "exam": None, "new_date": None, "circular_no": "VTU/1", "issuer": None, "notice_date": None, "is_negated": False},
+    ],
+)
+def test_empty_or_unusable_claims_never_verify_or_call_llm(monkeypatch, bad_claim):
+    monkeypatch.setattr(
+        verifier,
+        "chat_json",
+        lambda *a, **kw: pytest.fail("Empty/unusable claim should not invoke verifier LLM"),
+    )
+    high_score_hits = [
+        {
+            "circular_no": "VTU/1",
+            "file": "vtu.pdf",
+            "page": 1,
+            "score": 99.0,
+            "text": "VTU/1: Application for 3rd sem examinations.",
+        }
+    ]
+    res = verifier.verify(bad_claim, high_score_hits)
+    assert res["result"] == "not_found"
+    assert res["file"] is None
+    assert res["clause"] is None
+    assert set(res.keys()) == {"result", "circular_no", "file", "page", "clause"}
+
+
+def test_empty_and_whitespace_inputs_through_verify_notice(monkeypatch):
+    from core import pipeline
+
+    monkeypatch.setattr(
+        pipeline,
+        "search",
+        lambda *a, **kw: [
+            {
+                "circular_no": "VTU/1",
+                "file": "vtu.pdf",
+                "page": 1,
+                "score": 50.0,
+                "text": "VTU/1: 3rd sem exams postponed to 15.12.2026.",
+            }
+        ],
+    )
+    monkeypatch.setattr(
+        verifier,
+        "chat_json",
+        lambda *a, **kw: pytest.fail("Empty/whitespace notice should not invoke verifier LLM"),
+    )
+    for raw in ("", "   \n\t  "):
+        out = pipeline.verify_notice(raw)
+        assert out["verdict"] == "Unverified"
+        assert out["evidence"]["result"] == "not_found"
+        assert out["evidence"]["file"] is None
+
+
+def test_fix1_ungroundable_hits_skip_llm_while_valid_support_and_contradict_reach_llm(
+    monkeypatch,
+):
+    claim = claim_extractor.extract_claim(
+        "VTU 3rd sem B.E. exams postponed to 15.12.2026."
+    )
+    ungroundable = [
+        {"circular_no": "VTU/1", "file": "a.pdf", "page": 1, "text": "VTU 5th sem timetable published for 22.08.2026."}
+    ]
+    monkeypatch.setattr(
+        verifier,
+        "chat_json",
+        lambda *a, **kw: pytest.fail("Ungroundable hit should not call verifier LLM"),
+    )
+    assert verifier.verify(claim, ungroundable)["result"] == "not_found"
+
+    # Valid supporting hit reaches LLM
+    monkeypatch.setattr(
+        verifier,
+        "chat_json",
+        lambda *a, **kw: {"result": "supports", "hit_index": 0},
+    )
+    supporting = [
+        {"circular_no": "VTU/2", "file": "b.pdf", "page": 1, "text": "VTU 3rd sem B.E. exams postponed to 15.12.2026."}
+    ]
+    assert verifier.verify(claim, supporting)["result"] == "supports"
+
+    # Valid semantic contradiction hit reaches LLM
+    monkeypatch.setattr(
+        verifier,
+        "chat_json",
+        lambda *a, **kw: {"result": "contradicts", "hit_index": 0, "clause": "3rd sem B.E. postponement request was turned down."},
+    )
+    contradicting = [
+        {"circular_no": "VTU/3", "file": "c.pdf", "page": 1, "text": "3rd sem B.E. postponement request was turned down."}
+    ]
+    assert verifier.verify(claim, contradicting)["result"] == "contradicts"
+
+
+@pytest.mark.parametrize(
+    "msg",
+    [
+        "3rd sem B.E. exams postponed to 15.12.2026, pending Academic Senate ratification.",
+        "3rd sem B.E. exams postponed to 15.12.2026, pending approval.",
+        "3rd sem B.E. exams postponed to 15.12.2026, subject to approval.",
+    ],
+)
+def test_fix2_pending_approval_and_ratification_fall_back_as_hedged(monkeypatch, msg):
+    called = []
+
+    def fake_chat(*a, **kw):
+        called.append(True)
+        return {
+            "event": None,
+            "exam": "3rd sem B.E",
+            "new_date": None,
+            "circular_no": None,
+            "issuer": None,
+            "notice_date": None,
+        }
+
+    monkeypatch.setattr(claim_extractor, "chat_json", fake_chat)
+    c = claim_extractor.extract_claim(msg)
+    assert len(called) == 1
+    assert c["new_date"] is None
+
+
+@pytest.mark.parametrize(
+    "msg",
+    [
+        "Approval granted: 3rd sem B.E. exams postponed to 15.12.2026.",
+        "Ratification completed: 3rd sem B.E. exams postponed to 15.12.2026.",
+        "3rd sem B.E. exams postponed to 15.12.2026.",
+    ],
+)
+def test_fix2_completed_approvals_and_confirmed_postponement_extract_positively(
+    monkeypatch, msg
+):
+    monkeypatch.setattr(
+        claim_extractor,
+        "chat_json",
+        lambda *a, **kw: {
+            "event": "postponement",
+            "exam": "3rd sem B.E",
+            "new_date": "2026-12-15",
+            "circular_no": None,
+            "issuer": None,
+            "notice_date": None,
+        },
+    )
+    c = claim_extractor.extract_claim(msg)
+    assert c["event"] == "postponement"
+    assert c["new_date"] == "2026-12-15"
+    assert c["is_negated"] is False
+
+
+def test_circular_77_ocr_table_scheduled_vs_rescheduled_dates(monkeypatch):
+    ocr_77_text = (
+        "Ref.No/VTU/Exam/QPDS/CW(1)/2025-2026/77\nDate: 8 AUG 2026\nCIRCULAR\n"
+        "Sub:Rescheduling of B.E.[2017 Scheme]Examination,June/July 2026.\n"
+        "S1.\nSubject\nScheduled\nRescheduled\nNo.\ncode\nDate/Time\nDate/Time\n"
+        "20/08/2026\n21/08/2026\n17EC46\n1\n9:30am-12:30pm\n9:30am-12:30pm"
+    )
+    hits = [
+        {
+            "text": ocr_77_text,
+            "circular_no": "VTU/Exam/QPDS/CW(1)/2025-2026/77",
+            "date": "2026-08-08",
+            "file": "2026-08_postponement_changed_01.pdf",
+            "page": 1,
+        }
+    ]
+    claim_ok = {
+        "event": "reschedule",
+        "exam": "B.E. 2017 Scheme",
+        "new_date": "2026-08-21",
+        "circular_no": "VTU/Exam/QPDS/CW(1)/2025-2026/77",
+        "issuer": "VTU",
+        "notice_date": "2026-08-08",
+        "is_negated": False,
+    }
+    monkeypatch.setattr(
+        verifier,
+        "chat_json",
+        lambda *a, **kw: {"result": "supports", "hit_index": 0},
+    )
+    res_ok = verifier.verify(claim_ok, hits)
+    assert res_ok["result"] == "supports"
+    assert res_ok["file"] == "2026-08_postponement_changed_01.pdf"
+
+    # Old scheduled date claimed as revised date must contradict
+    claim_old = {**claim_ok, "new_date": "2026-08-20"}
+    res_old = verifier.verify(claim_old, hits)
+    assert res_old["result"] == "contradicts"
+
+
 def test_4837_correct_issue_date_supports(monkeypatch):
     hit_4837 = {
         "text": "2. Hon'ble Vice Chancellor's approval dated 05-12-2023. Appointment of Ombudsperson.",
@@ -4235,6 +4577,348 @@ def test_4837_general_circular_reference_extracts_deterministically(monkeypatch)
     assert c["notice_date"] == "2023-12-05"
     assert c["issuer"] == "VTU"
     assert c["is_negated"] is False
+
+
+def test_anna_university_fee_refund_never_verified_against_vtu_revaluation(monkeypatch):
+    msg = (
+        "Anna University announces semester tuition fee refund applications "
+        "through the student finance portal."
+    )
+    monkeypatch.setattr(
+        claim_extractor,
+        "chat_json",
+        lambda *a, **kw: {
+            "event": "application",
+            "exam": None,
+            "new_date": None,
+            "circular_no": None,
+            "issuer": None,
+            "notice_date": None,
+        },
+    )
+    claim = claim_extractor.extract_claim(msg)
+    assert claim["issuer"] == "Anna University"
+
+    # Even if LLM hallucinates supports on an unrelated revaluation clause, verifier rejects it.
+    monkeypatch.setattr(
+        verifier,
+        "chat_json",
+        lambda *a, **kw: {"result": "supports", "hit_index": 0},
+    )
+    hits = [
+        {
+            "circular_no": "VTU/EXAM/2026/10",
+            "file": "reval.pdf",
+            "page": 1,
+            "text": "VTU revaluation fee payment instructions for 3rd semester students.",
+        }
+    ]
+    res = verifier.verify(claim, hits)
+    assert res["result"] == "not_found"
+
+
+def test_bare_event_without_anchor_returns_not_found_without_llm(monkeypatch):
+    monkeypatch.setattr(
+        verifier,
+        "chat_json",
+        lambda *a, **kw: pytest.fail("Bare event-only claim should not invoke verifier LLM"),
+    )
+    claim = {
+        "event": "application",
+        "exam": None,
+        "new_date": None,
+        "circular_no": None,
+        "issuer": None,
+        "notice_date": None,
+        "is_negated": False,
+    }
+    hits = [
+        {
+            "circular_no": "VTU/1",
+            "file": "app.pdf",
+            "page": 1,
+            "text": "Application for various documents.",
+        }
+    ]
+    assert verifier.verify(claim, hits)["result"] == "not_found"
+
+
+def test_claim_to_clause_tuition_refund_vs_revaluation_application_rejected(monkeypatch):
+    monkeypatch.setattr(
+        verifier,
+        "chat_json",
+        lambda *a, **kw: {"result": "supports", "hit_index": 0},
+    )
+    claim = {
+        "event": "tuition fee refund application",
+        "exam": "3rd sem",
+        "new_date": None,
+        "circular_no": None,
+        "issuer": "VTU",
+        "notice_date": None,
+        "is_negated": False,
+    }
+    hits = [
+        {
+            "circular_no": "VTU/EXAM/2026/10",
+            "file": "reval.pdf",
+            "page": 1,
+            "text": "VTU 3rd sem revaluation application instructions.",
+        }
+    ]
+    assert verifier.verify(claim, hits)["result"] == "not_found"
+
+
+def test_claim_to_clause_same_uni_different_admin_event_rejected(monkeypatch):
+    monkeypatch.setattr(
+        verifier,
+        "chat_json",
+        lambda *a, **kw: {"result": "supports", "hit_index": 0},
+    )
+    claim = {
+        "event": "convocation certificate application",
+        "exam": "8th sem",
+        "new_date": None,
+        "circular_no": None,
+        "issuer": "VTU",
+        "notice_date": None,
+        "is_negated": False,
+    }
+    hits = [
+        {
+            "circular_no": "VTU/EXAM/2026/20",
+            "file": "ht.pdf",
+            "page": 1,
+            "text": "VTU 8th sem hall ticket application instructions.",
+        }
+    ]
+    assert verifier.verify(claim, hits)["result"] == "not_found"
+
+
+def test_claim_to_clause_unrelated_and_matching_hits_selects_matching(monkeypatch):
+    monkeypatch.setattr(
+        verifier,
+        "chat_json",
+        lambda *a, **kw: {"result": "supports", "hit_index": 1},
+    )
+    claim = claim_extractor.extract_claim(
+        "3rd sem B.E. examinations are postponed to 15.12.2026."
+    )
+    hits = [
+        {
+            "circular_no": "VTU/99",
+            "file": "unrelated.pdf",
+            "page": 1,
+            "text": "Hostel fee payment last date is 15.12.2026.",
+        },
+        {
+            "circular_no": "VTU/100",
+            "file": "match.pdf",
+            "page": 1,
+            "text": "3rd sem B.E. examinations are postponed to 15.12.2026.",
+        },
+    ]
+    res = verifier.verify(claim, hits)
+    assert res["result"] == "supports"
+    assert res["file"] == "match.pdf"
+
+
+@pytest.mark.parametrize(
+    "bad_claim",
+    [
+        None,
+        {},
+        {k: None for k in claim_extractor.CLAIM_FIELDS if k != "is_negated"} | {"is_negated": False},
+        {"event": "application", "exam": None, "new_date": None, "circular_no": None, "issuer": None, "notice_date": None, "is_negated": False},
+        {"event": "application", "exam": "3rd sem", "new_date": None, "circular_no": None, "issuer": "VTU", "notice_date": None, "is_negated": False},
+        {"event": None, "exam": None, "new_date": None, "circular_no": None, "issuer": "Anna University", "notice_date": None, "is_negated": False},
+        {"event": None, "exam": None, "new_date": None, "circular_no": "VTU/1", "issuer": None, "notice_date": None, "is_negated": False},
+    ],
+)
+def test_empty_or_unusable_claims_never_verify_or_call_llm(monkeypatch, bad_claim):
+    monkeypatch.setattr(
+        verifier,
+        "chat_json",
+        lambda *a, **kw: pytest.fail("Empty/unusable claim should not invoke verifier LLM"),
+    )
+    high_score_hits = [
+        {
+            "circular_no": "VTU/1",
+            "file": "vtu.pdf",
+            "page": 1,
+            "score": 99.0,
+            "text": "VTU/1: Application for 3rd sem examinations.",
+        }
+    ]
+    res = verifier.verify(bad_claim, high_score_hits)
+    assert res["result"] == "not_found"
+    assert res["file"] is None
+    assert res["clause"] is None
+    assert set(res.keys()) == {"result", "circular_no", "file", "page", "clause"}
+
+
+def test_empty_and_whitespace_inputs_through_verify_notice(monkeypatch):
+    from core import pipeline
+
+    monkeypatch.setattr(
+        pipeline,
+        "search",
+        lambda *a, **kw: [
+            {
+                "circular_no": "VTU/1",
+                "file": "vtu.pdf",
+                "page": 1,
+                "score": 50.0,
+                "text": "VTU/1: 3rd sem exams postponed to 15.12.2026.",
+            }
+        ],
+    )
+    monkeypatch.setattr(
+        verifier,
+        "chat_json",
+        lambda *a, **kw: pytest.fail("Empty/whitespace notice should not invoke verifier LLM"),
+    )
+    for raw in ("", "   \n\t  "):
+        out = pipeline.verify_notice(raw)
+        assert out["verdict"] == "Unverified"
+        assert out["evidence"]["result"] == "not_found"
+        assert out["evidence"]["file"] is None
+
+
+def test_fix1_ungroundable_hits_skip_llm_while_valid_support_and_contradict_reach_llm(
+    monkeypatch,
+):
+    claim = claim_extractor.extract_claim(
+        "VTU 3rd sem B.E. exams postponed to 15.12.2026."
+    )
+    ungroundable = [
+        {"circular_no": "VTU/1", "file": "a.pdf", "page": 1, "text": "VTU 5th sem timetable published for 22.08.2026."}
+    ]
+    monkeypatch.setattr(
+        verifier,
+        "chat_json",
+        lambda *a, **kw: pytest.fail("Ungroundable hit should not call verifier LLM"),
+    )
+    assert verifier.verify(claim, ungroundable)["result"] == "not_found"
+
+    # Valid supporting hit reaches LLM
+    monkeypatch.setattr(
+        verifier,
+        "chat_json",
+        lambda *a, **kw: {"result": "supports", "hit_index": 0},
+    )
+    supporting = [
+        {"circular_no": "VTU/2", "file": "b.pdf", "page": 1, "text": "VTU 3rd sem B.E. exams postponed to 15.12.2026."}
+    ]
+    assert verifier.verify(claim, supporting)["result"] == "supports"
+
+    # Valid semantic contradiction hit reaches LLM
+    monkeypatch.setattr(
+        verifier,
+        "chat_json",
+        lambda *a, **kw: {"result": "contradicts", "hit_index": 0, "clause": "3rd sem B.E. postponement request was turned down."},
+    )
+    contradicting = [
+        {"circular_no": "VTU/3", "file": "c.pdf", "page": 1, "text": "3rd sem B.E. postponement request was turned down."}
+    ]
+    assert verifier.verify(claim, contradicting)["result"] == "contradicts"
+
+
+@pytest.mark.parametrize(
+    "msg",
+    [
+        "3rd sem B.E. exams postponed to 15.12.2026, pending Academic Senate ratification.",
+        "3rd sem B.E. exams postponed to 15.12.2026, pending approval.",
+        "3rd sem B.E. exams postponed to 15.12.2026, subject to approval.",
+    ],
+)
+def test_fix2_pending_approval_and_ratification_fall_back_as_hedged(monkeypatch, msg):
+    called = []
+
+    def fake_chat(*a, **kw):
+        called.append(True)
+        return {
+            "event": None,
+            "exam": "3rd sem B.E",
+            "new_date": None,
+            "circular_no": None,
+            "issuer": None,
+            "notice_date": None,
+        }
+
+    monkeypatch.setattr(claim_extractor, "chat_json", fake_chat)
+    c = claim_extractor.extract_claim(msg)
+    assert len(called) == 1
+    assert c["new_date"] is None
+
+
+@pytest.mark.parametrize(
+    "msg",
+    [
+        "Approval granted: 3rd sem B.E. exams postponed to 15.12.2026.",
+        "Ratification completed: 3rd sem B.E. exams postponed to 15.12.2026.",
+        "3rd sem B.E. exams postponed to 15.12.2026.",
+    ],
+)
+def test_fix2_completed_approvals_and_confirmed_postponement_extract_positively(
+    monkeypatch, msg
+):
+    monkeypatch.setattr(
+        claim_extractor,
+        "chat_json",
+        lambda *a, **kw: {
+            "event": "postponement",
+            "exam": "3rd sem B.E",
+            "new_date": "2026-12-15",
+            "circular_no": None,
+            "issuer": None,
+            "notice_date": None,
+        },
+    )
+    c = claim_extractor.extract_claim(msg)
+    assert c["event"] == "postponement"
+    assert c["new_date"] == "2026-12-15"
+    assert c["is_negated"] is False
+
+
+def test_circular_77_ocr_table_scheduled_vs_rescheduled_dates(monkeypatch):
+    ocr_77_text = (
+        "Ref.No/VTU/Exam/QPDS/CW(1)/2025-2026/77\nDate: 8 AUG 2026\nCIRCULAR\n"
+        "Sub:Rescheduling of B.E.[2017 Scheme]Examination,June/July 2026.\n"
+        "S1.\nSubject\nScheduled\nRescheduled\nNo.\ncode\nDate/Time\nDate/Time\n"
+        "20/08/2026\n21/08/2026\n17EC46\n1\n9:30am-12:30pm\n9:30am-12:30pm"
+    )
+    hits = [
+        {
+            "text": ocr_77_text,
+            "circular_no": "VTU/Exam/QPDS/CW(1)/2025-2026/77",
+            "date": "2026-08-08",
+            "file": "2026-08_postponement_changed_01.pdf",
+            "page": 1,
+        }
+    ]
+    claim_ok = {
+        "event": "reschedule",
+        "exam": "B.E. 2017 Scheme",
+        "new_date": "2026-08-21",
+        "circular_no": "VTU/Exam/QPDS/CW(1)/2025-2026/77",
+        "issuer": "VTU",
+        "notice_date": "2026-08-08",
+        "is_negated": False,
+    }
+    monkeypatch.setattr(
+        verifier,
+        "chat_json",
+        lambda *a, **kw: {"result": "supports", "hit_index": 0},
+    )
+    res_ok = verifier.verify(claim_ok, hits)
+    assert res_ok["result"] == "supports"
+    assert res_ok["file"] == "2026-08_postponement_changed_01.pdf"
+
+    # Old scheduled date claimed as revised date must contradict
+    claim_old = {**claim_ok, "new_date": "2026-08-20"}
+    res_old = verifier.verify(claim_old, hits)
+    assert res_old["result"] == "contradicts"
 
 
 def test_4837_correct_issue_date_supports(monkeypatch):
@@ -4514,6 +5198,348 @@ def test_4837_general_circular_reference_extracts_deterministically(monkeypatch)
     assert c["is_negated"] is False
 
 
+def test_anna_university_fee_refund_never_verified_against_vtu_revaluation(monkeypatch):
+    msg = (
+        "Anna University announces semester tuition fee refund applications "
+        "through the student finance portal."
+    )
+    monkeypatch.setattr(
+        claim_extractor,
+        "chat_json",
+        lambda *a, **kw: {
+            "event": "application",
+            "exam": None,
+            "new_date": None,
+            "circular_no": None,
+            "issuer": None,
+            "notice_date": None,
+        },
+    )
+    claim = claim_extractor.extract_claim(msg)
+    assert claim["issuer"] == "Anna University"
+
+    # Even if LLM hallucinates supports on an unrelated revaluation clause, verifier rejects it.
+    monkeypatch.setattr(
+        verifier,
+        "chat_json",
+        lambda *a, **kw: {"result": "supports", "hit_index": 0},
+    )
+    hits = [
+        {
+            "circular_no": "VTU/EXAM/2026/10",
+            "file": "reval.pdf",
+            "page": 1,
+            "text": "VTU revaluation fee payment instructions for 3rd semester students.",
+        }
+    ]
+    res = verifier.verify(claim, hits)
+    assert res["result"] == "not_found"
+
+
+def test_bare_event_without_anchor_returns_not_found_without_llm(monkeypatch):
+    monkeypatch.setattr(
+        verifier,
+        "chat_json",
+        lambda *a, **kw: pytest.fail("Bare event-only claim should not invoke verifier LLM"),
+    )
+    claim = {
+        "event": "application",
+        "exam": None,
+        "new_date": None,
+        "circular_no": None,
+        "issuer": None,
+        "notice_date": None,
+        "is_negated": False,
+    }
+    hits = [
+        {
+            "circular_no": "VTU/1",
+            "file": "app.pdf",
+            "page": 1,
+            "text": "Application for various documents.",
+        }
+    ]
+    assert verifier.verify(claim, hits)["result"] == "not_found"
+
+
+def test_claim_to_clause_tuition_refund_vs_revaluation_application_rejected(monkeypatch):
+    monkeypatch.setattr(
+        verifier,
+        "chat_json",
+        lambda *a, **kw: {"result": "supports", "hit_index": 0},
+    )
+    claim = {
+        "event": "tuition fee refund application",
+        "exam": "3rd sem",
+        "new_date": None,
+        "circular_no": None,
+        "issuer": "VTU",
+        "notice_date": None,
+        "is_negated": False,
+    }
+    hits = [
+        {
+            "circular_no": "VTU/EXAM/2026/10",
+            "file": "reval.pdf",
+            "page": 1,
+            "text": "VTU 3rd sem revaluation application instructions.",
+        }
+    ]
+    assert verifier.verify(claim, hits)["result"] == "not_found"
+
+
+def test_claim_to_clause_same_uni_different_admin_event_rejected(monkeypatch):
+    monkeypatch.setattr(
+        verifier,
+        "chat_json",
+        lambda *a, **kw: {"result": "supports", "hit_index": 0},
+    )
+    claim = {
+        "event": "convocation certificate application",
+        "exam": "8th sem",
+        "new_date": None,
+        "circular_no": None,
+        "issuer": "VTU",
+        "notice_date": None,
+        "is_negated": False,
+    }
+    hits = [
+        {
+            "circular_no": "VTU/EXAM/2026/20",
+            "file": "ht.pdf",
+            "page": 1,
+            "text": "VTU 8th sem hall ticket application instructions.",
+        }
+    ]
+    assert verifier.verify(claim, hits)["result"] == "not_found"
+
+
+def test_claim_to_clause_unrelated_and_matching_hits_selects_matching(monkeypatch):
+    monkeypatch.setattr(
+        verifier,
+        "chat_json",
+        lambda *a, **kw: {"result": "supports", "hit_index": 1},
+    )
+    claim = claim_extractor.extract_claim(
+        "3rd sem B.E. examinations are postponed to 15.12.2026."
+    )
+    hits = [
+        {
+            "circular_no": "VTU/99",
+            "file": "unrelated.pdf",
+            "page": 1,
+            "text": "Hostel fee payment last date is 15.12.2026.",
+        },
+        {
+            "circular_no": "VTU/100",
+            "file": "match.pdf",
+            "page": 1,
+            "text": "3rd sem B.E. examinations are postponed to 15.12.2026.",
+        },
+    ]
+    res = verifier.verify(claim, hits)
+    assert res["result"] == "supports"
+    assert res["file"] == "match.pdf"
+
+
+@pytest.mark.parametrize(
+    "bad_claim",
+    [
+        None,
+        {},
+        {k: None for k in claim_extractor.CLAIM_FIELDS if k != "is_negated"} | {"is_negated": False},
+        {"event": "application", "exam": None, "new_date": None, "circular_no": None, "issuer": None, "notice_date": None, "is_negated": False},
+        {"event": "application", "exam": "3rd sem", "new_date": None, "circular_no": None, "issuer": "VTU", "notice_date": None, "is_negated": False},
+        {"event": None, "exam": None, "new_date": None, "circular_no": None, "issuer": "Anna University", "notice_date": None, "is_negated": False},
+        {"event": None, "exam": None, "new_date": None, "circular_no": "VTU/1", "issuer": None, "notice_date": None, "is_negated": False},
+    ],
+)
+def test_empty_or_unusable_claims_never_verify_or_call_llm(monkeypatch, bad_claim):
+    monkeypatch.setattr(
+        verifier,
+        "chat_json",
+        lambda *a, **kw: pytest.fail("Empty/unusable claim should not invoke verifier LLM"),
+    )
+    high_score_hits = [
+        {
+            "circular_no": "VTU/1",
+            "file": "vtu.pdf",
+            "page": 1,
+            "score": 99.0,
+            "text": "VTU/1: Application for 3rd sem examinations.",
+        }
+    ]
+    res = verifier.verify(bad_claim, high_score_hits)
+    assert res["result"] == "not_found"
+    assert res["file"] is None
+    assert res["clause"] is None
+    assert set(res.keys()) == {"result", "circular_no", "file", "page", "clause"}
+
+
+def test_empty_and_whitespace_inputs_through_verify_notice(monkeypatch):
+    from core import pipeline
+
+    monkeypatch.setattr(
+        pipeline,
+        "search",
+        lambda *a, **kw: [
+            {
+                "circular_no": "VTU/1",
+                "file": "vtu.pdf",
+                "page": 1,
+                "score": 50.0,
+                "text": "VTU/1: 3rd sem exams postponed to 15.12.2026.",
+            }
+        ],
+    )
+    monkeypatch.setattr(
+        verifier,
+        "chat_json",
+        lambda *a, **kw: pytest.fail("Empty/whitespace notice should not invoke verifier LLM"),
+    )
+    for raw in ("", "   \n\t  "):
+        out = pipeline.verify_notice(raw)
+        assert out["verdict"] == "Unverified"
+        assert out["evidence"]["result"] == "not_found"
+        assert out["evidence"]["file"] is None
+
+
+def test_fix1_ungroundable_hits_skip_llm_while_valid_support_and_contradict_reach_llm(
+    monkeypatch,
+):
+    claim = claim_extractor.extract_claim(
+        "VTU 3rd sem B.E. exams postponed to 15.12.2026."
+    )
+    ungroundable = [
+        {"circular_no": "VTU/1", "file": "a.pdf", "page": 1, "text": "VTU 5th sem timetable published for 22.08.2026."}
+    ]
+    monkeypatch.setattr(
+        verifier,
+        "chat_json",
+        lambda *a, **kw: pytest.fail("Ungroundable hit should not call verifier LLM"),
+    )
+    assert verifier.verify(claim, ungroundable)["result"] == "not_found"
+
+    # Valid supporting hit reaches LLM
+    monkeypatch.setattr(
+        verifier,
+        "chat_json",
+        lambda *a, **kw: {"result": "supports", "hit_index": 0},
+    )
+    supporting = [
+        {"circular_no": "VTU/2", "file": "b.pdf", "page": 1, "text": "VTU 3rd sem B.E. exams postponed to 15.12.2026."}
+    ]
+    assert verifier.verify(claim, supporting)["result"] == "supports"
+
+    # Valid semantic contradiction hit reaches LLM
+    monkeypatch.setattr(
+        verifier,
+        "chat_json",
+        lambda *a, **kw: {"result": "contradicts", "hit_index": 0, "clause": "3rd sem B.E. postponement request was turned down."},
+    )
+    contradicting = [
+        {"circular_no": "VTU/3", "file": "c.pdf", "page": 1, "text": "3rd sem B.E. postponement request was turned down."}
+    ]
+    assert verifier.verify(claim, contradicting)["result"] == "contradicts"
+
+
+@pytest.mark.parametrize(
+    "msg",
+    [
+        "3rd sem B.E. exams postponed to 15.12.2026, pending Academic Senate ratification.",
+        "3rd sem B.E. exams postponed to 15.12.2026, pending approval.",
+        "3rd sem B.E. exams postponed to 15.12.2026, subject to approval.",
+    ],
+)
+def test_fix2_pending_approval_and_ratification_fall_back_as_hedged(monkeypatch, msg):
+    called = []
+
+    def fake_chat(*a, **kw):
+        called.append(True)
+        return {
+            "event": None,
+            "exam": "3rd sem B.E",
+            "new_date": None,
+            "circular_no": None,
+            "issuer": None,
+            "notice_date": None,
+        }
+
+    monkeypatch.setattr(claim_extractor, "chat_json", fake_chat)
+    c = claim_extractor.extract_claim(msg)
+    assert len(called) == 1
+    assert c["new_date"] is None
+
+
+@pytest.mark.parametrize(
+    "msg",
+    [
+        "Approval granted: 3rd sem B.E. exams postponed to 15.12.2026.",
+        "Ratification completed: 3rd sem B.E. exams postponed to 15.12.2026.",
+        "3rd sem B.E. exams postponed to 15.12.2026.",
+    ],
+)
+def test_fix2_completed_approvals_and_confirmed_postponement_extract_positively(
+    monkeypatch, msg
+):
+    monkeypatch.setattr(
+        claim_extractor,
+        "chat_json",
+        lambda *a, **kw: {
+            "event": "postponement",
+            "exam": "3rd sem B.E",
+            "new_date": "2026-12-15",
+            "circular_no": None,
+            "issuer": None,
+            "notice_date": None,
+        },
+    )
+    c = claim_extractor.extract_claim(msg)
+    assert c["event"] == "postponement"
+    assert c["new_date"] == "2026-12-15"
+    assert c["is_negated"] is False
+
+
+def test_circular_77_ocr_table_scheduled_vs_rescheduled_dates(monkeypatch):
+    ocr_77_text = (
+        "Ref.No/VTU/Exam/QPDS/CW(1)/2025-2026/77\nDate: 8 AUG 2026\nCIRCULAR\n"
+        "Sub:Rescheduling of B.E.[2017 Scheme]Examination,June/July 2026.\n"
+        "S1.\nSubject\nScheduled\nRescheduled\nNo.\ncode\nDate/Time\nDate/Time\n"
+        "20/08/2026\n21/08/2026\n17EC46\n1\n9:30am-12:30pm\n9:30am-12:30pm"
+    )
+    hits = [
+        {
+            "text": ocr_77_text,
+            "circular_no": "VTU/Exam/QPDS/CW(1)/2025-2026/77",
+            "date": "2026-08-08",
+            "file": "2026-08_postponement_changed_01.pdf",
+            "page": 1,
+        }
+    ]
+    claim_ok = {
+        "event": "reschedule",
+        "exam": "B.E. 2017 Scheme",
+        "new_date": "2026-08-21",
+        "circular_no": "VTU/Exam/QPDS/CW(1)/2025-2026/77",
+        "issuer": "VTU",
+        "notice_date": "2026-08-08",
+        "is_negated": False,
+    }
+    monkeypatch.setattr(
+        verifier,
+        "chat_json",
+        lambda *a, **kw: {"result": "supports", "hit_index": 0},
+    )
+    res_ok = verifier.verify(claim_ok, hits)
+    assert res_ok["result"] == "supports"
+    assert res_ok["file"] == "2026-08_postponement_changed_01.pdf"
+
+    # Old scheduled date claimed as revised date must contradict
+    claim_old = {**claim_ok, "new_date": "2026-08-20"}
+    res_old = verifier.verify(claim_old, hits)
+    assert res_old["result"] == "contradicts"
+
+
 def test_4837_correct_issue_date_supports(monkeypatch):
     hit_4837 = {
         "text": "2. Hon'ble Vice Chancellor's approval dated 05-12-2023. Appointment of Ombudsperson.",
@@ -4538,3 +5564,905 @@ def test_4837_correct_issue_date_supports(monkeypatch):
     }
     res = verifier.verify(claim_correct_issue, [hit_4837])
     assert res["result"] == "supports"
+
+
+def test_wildcard_course_code_not_extracted_as_circular_no(monkeypatch):
+    msg = "VTU circular dated 05.05.2026: B**702 examination re-scheduled from 17/06/2026 to 30/05/2026."
+    assert claim_extractor._extract_circular_no(msg) is None
+    det, _ = claim_extractor._extract_claim_deterministic(msg)
+    assert det["circular_no"] is None
+
+    # Even if the LLM proposes B**702 as circular_no, wildcard guard must reject it.
+    monkeypatch.setattr(
+        claim_extractor,
+        "chat_json",
+        lambda *a, **kw: {
+            "event": "postponement",
+            "exam": None,
+            "new_date": "2026-05-30",
+            "circular_no": "B**702",
+            "issuer": "VTU",
+            "notice_date": "2026-05-05",
+        },
+    )
+    claim = claim_extractor.extract_claim(msg)
+    assert claim["circular_no"] is None
+
+    # Genuine VTU circular identifiers 781 and 870 remain extracted.
+    c781 = claim_extractor._extract_circular_no(
+        "VTU circular VTU/BGM/Reg(E)/PS/Circular/2026-2027/781 regarding eddts portal."
+    )
+    c870 = claim_extractor._extract_circular_no(
+        "VTU circular VTU/Exam/QPDS/CW(1)/2026-2027/870 dated 22.08.2026 regarding timetable."
+    )
+    assert c781 == "VTU/BGM/Reg(E)/PS/Circular/2026-2027/781"
+    assert c870 == "VTU/Exam/QPDS/CW(1)/2026-2027/870"
+
+
+def test_reschedule_and_semester_regex_patterns():
+    resched_pat = next(
+        pat for pat, label in claim_extractor._EVENT_KEYWORDS if label == "reschedule"
+    )
+    assert resched_pat.search("Re-Scheduled")
+    assert resched_pat.search("Rescheduled")
+
+    sems_1, _, _ = verifier._extract_exam_profile("III - Semester")
+    sems_2, _, _ = verifier._extract_exam_profile("Summer / Makeup (IlI & IV) Semester")
+    sems_3, _, _ = verifier._extract_exam_profile("I/II-Semester")
+    assert "3" in sems_1
+    assert {"3", "4"}.issubset(sems_2)
+    assert {"1", "2"}.issubset(sems_3)
+
+
+def test_circular_781_freeform_event_grounding_and_unrelated_rejection():
+    hit_781 = {
+        "text": (
+            "Ref. No.VTU/BGM/Reg(E)/PS/Circular/2026-2027/781 Date: 10 AUG 2026 CIRCULAR "
+            "Sub: Application for various documents issued from Examination Section - reg. "
+            "Documents obtained through eddts portal."
+        ),
+        "circular_no": "VTU/BGM/Reg(E)/PS/Circular/2026-2027/781",
+        "date": None,
+        "file": "2026-08_application_04.pdf",
+        "page": 1,
+    }
+    claim_ok = {
+        "event": "obtaining documents through eddts portal",
+        "exam": None,
+        "new_date": None,
+        "circular_no": "VTU/BGM/Reg(E)/PS/Circular/2026-2027/781",
+        "issuer": "VTU",
+        "notice_date": None,
+        "is_negated": False,
+    }
+    assert verifier._is_support_grounded(claim_ok, hit_781) is True
+
+    # Unrelated administrative claim citing 781 must still be rejected.
+    claim_unrelated = {
+        **claim_ok,
+        "event": "tuition fee refund",
+    }
+    assert verifier._is_support_grounded(claim_unrelated, hit_781) is False
+
+
+def test_multi_row_rescheduled_table_grounding_vs_single_exam_conflict():
+    hit_june = {
+        "text": (
+            "Subject Scheduled Re-Scheduled Date / Time Date / Time "
+            "17/06/2026 30/05/2026 1. B**702 2.00pm - 5.00 pm 9.30am-12.30pm "
+            "19/06/2026 13/06/2026 2. B**703 2.00pm - 5.00 pm 9.30am-12.30pm"
+        ),
+        "circular_no": None,
+        "date": "2026-05-05",
+        "file": "2026-06_postponement_changed_02.pdf",
+        "page": 1,
+    }
+    claim_june = {
+        "event": "postponement",
+        "exam": None,
+        "new_date": "2026-05-30",
+        "circular_no": None,
+        "issuer": "VTU",
+        "notice_date": "2026-05-05",
+        "is_negated": False,
+    }
+    assert verifier._is_support_grounded(claim_june, hit_june) is True
+
+    # Two conflicting revised dates for a single original exam date must still fail.
+    single_exam_conflict_dates = {
+        "revised_exam_dates": ["2026-05-30", "2026-06-13"],
+        "original_exam_dates": ["2026-06-17"],
+    }
+    assert verifier._has_internal_conflict(["clause 1", "clause 2"], single_exam_conflict_dates) is True
+
+
+def test_870_ocr_ili_selects_be_btech_within_max_verify_hits():
+    claim = {
+        "event": "timetable",
+        "exam": "3rd semester B.E",
+        "new_date": None,
+        "circular_no": "VTU/Exam/QPDS/CW(1)/2026-2027/870",
+        "issuer": "VTU",
+        "notice_date": "2026-08-22",
+        "is_negated": False,
+    }
+    hits = [
+        {
+            "file": "2026-08_timetable_02.pdf",
+            "page": 1,
+            "circular_no": "VTU/Exam/QPDS/CW(1)/2026-2027/870",
+            "date": "2026-08-22",
+            "text": "Dr. M.Tech Ph.D. Ref.No/VTU/Exam/QPDS/CW(1)/2026-2027/870 Sub: Revised Draft Time Table.",
+        },
+        {
+            "file": "2026-08_timetable_04.pdf",
+            "page": 1,
+            "circular_no": "VTU/Exam/QPDS/CW(1)/2026-2027/896",
+            "date": None,
+            "text": "Ref.No/VTU/Exam/QPDS/CW(1)/2026-2027/896 Time Table",
+        },
+        {
+            "file": "2026-08_timetable_02.pdf",
+            "page": 4,
+            "circular_no": "VTU/Exam/QPDS/CW(1)/2026-2027/870",
+            "date": "2026-08-22",
+            "text": "Revised Draft Time Table for B.E./B.Tech., Summer / Makeup (IlI & IV) Examinations, June/July 2026 B.E.(2022 Scheme) III - Semester",
+        },
+        {
+            "file": "2026-08_timetable_02.pdf",
+            "page": 7,
+            "circular_no": "VTU/Exam/QPDS/CW(1)/2026-2027/870",
+            "date": "2026-08-22",
+            "text": "Revised Draft Time Table for B. Design. I-Semester II-Semester III-Semester IV-Semester",
+        },
+    ]
+    selected = verifier._select_verify_hits(claim, hits, max_hits=verifier.MAX_VERIFY_HITS)
+    assert verifier.MAX_VERIFY_HITS == 2
+    assert len(selected) == 2
+    assert any(h["page"] == 4 for h in selected)
+
+
+def test_781_may_be_obtained_grounded_while_speculative_may_be_rejected():
+    hit_eddts = {
+        "text": (
+            "Ref. No.VTU/BGM/Reg(E)/PS/Circular/2026-2027/781 Date: 10 AUG 2026 CIRCULAR "
+            "Sub: Application for various documents issued from Examination Section - reg. "
+            "With reference to the above, documents may be obtained through eddts portal."
+        ),
+        "circular_no": "VTU/BGM/Reg(E)/PS/Circular/2026-2027/781",
+        "date": None,
+        "file": "2026-08_application_04.pdf",
+        "page": 1,
+    }
+    claim_781 = {
+        "event": "obtaining documents through eddts portal",
+        "exam": None,
+        "new_date": None,
+        "circular_no": "VTU/BGM/Reg(E)/PS/Circular/2026-2027/781",
+        "issuer": "VTU",
+        "notice_date": None,
+        "is_negated": False,
+    }
+    assert verifier._is_support_grounded(claim_781, hit_eddts) is True
+
+    # Speculative "may be" (e.g. "may be postponed") must still be rejected as ambiguous.
+    hit_speculative = {
+        "text": "VTU/BGM/Reg(E)/PS/Circular/2026-2027/781: 3rd semester exams may be postponed.",
+        "circular_no": "VTU/BGM/Reg(E)/PS/Circular/2026-2027/781",
+        "date": None,
+        "file": "speculative.pdf",
+        "page": 1,
+    }
+    claim_spec = {
+        "event": "postponement",
+        "exam": "3rd semester",
+        "new_date": None,
+        "circular_no": "VTU/BGM/Reg(E)/PS/Circular/2026-2027/781",
+        "issuer": "VTU",
+        "notice_date": None,
+        "is_negated": False,
+    }
+    assert verifier._is_support_grounded(claim_spec, hit_speculative) is False
+
+
+def test_870_dense_timetable_compaction_and_dropped_cue_protection():
+    # Dense multi-row timetable (>450 chars) with no dropped contradiction/pending cues
+    rows = " ".join(f"{10 + i:02d}-09-2026 BCS30{i}" for i in range(1, 25))
+    dense_text = (
+        "Visvesvaraya Technological University, Belagavi Revised Draft Time Table for "
+        "B.E./B.Tech., Summer / Makeup (IlI & IV) Examinations, June/July 2026 "
+        f"B.E.(2022 Scheme) III - Semester {rows}"
+    )
+    claim_870 = {
+        "event": "timetable",
+        "exam": "3rd semester B.E",
+        "new_date": None,
+        "circular_no": "VTU/Exam/QPDS/CW(1)/2026-2027/870",
+        "issuer": "VTU",
+        "notice_date": "2026-08-22",
+        "is_negated": False,
+    }
+    hit_dense = {
+        "text": dense_text,
+        "circular_no": "VTU/Exam/QPDS/CW(1)/2026-2027/870",
+        "date": "2026-08-22",
+        "file": "2026-08_timetable_02.pdf",
+        "page": 4,
+    }
+    _kept, omitted = verifier._compact_hit_text_with_meta(dense_text, claim_870)
+    assert omitted is False
+    assert verifier._is_support_grounded(claim_870, hit_dense) is True
+
+    # If a cancellation/pending cue exists, it must never be silently dropped:
+    # either compaction keeps it or omitted_important is True.
+    dense_with_cancel = dense_text + " Note: This draft timetable stands cancelled."
+    _kept2, omitted2 = verifier._compact_hit_text_with_meta(dense_with_cancel, claim_870)
+    assert omitted2 is True or "cancelled" in _kept2.lower()
+
+
+def test_870_verify_with_missing_clause_and_adversarial_rejections(monkeypatch):
+    p4_text = (
+        "Visvesvaraya Technological University, Belagavi Revised DraftTime Table forEligible Students of "
+        "B.E./B.Tech., Summer / Makeup (IlI & IV)&Makeup(V toVII Sem)Examinations,June/July 2026 "
+        "B.E.(2022 Scheme) III - Semester IV-Semester V-Semester VI-Semester VII-Semester "
+        "Date, Day 9.30am to 12.30pm 17-09-2026,Thursday B**302"
+    )
+    hits_870 = [
+        {
+            "text": p4_text,
+            "circular_no": "VTU/Exam/QPDS/CW(1)/2026-2027/870",
+            "date": "2026-08-22",
+            "file": "2026-08_timetable_02.pdf",
+            "page": 4,
+        }
+    ]
+    monkeypatch.setattr(
+        verifier,
+        "chat_json",
+        lambda *a, **kw: {"result": "supports", "hit_index": 0},
+    )
+
+    # Genuine 3rd semester B.E. claim must succeed even when LLM omits "clause".
+    claim_ok = {
+        "event": "timetable",
+        "exam": "3rd semester B.E",
+        "new_date": None,
+        "circular_no": "VTU/Exam/QPDS/CW(1)/2026-2027/870",
+        "issuer": "VTU",
+        "notice_date": "2026-08-22",
+        "is_negated": False,
+    }
+    res_ok = verifier.verify(claim_ok, hits_870)
+    assert res_ok["result"] == "supports"
+    assert res_ok["file"] == "2026-08_timetable_02.pdf"
+    assert res_ok["page"] == 4
+
+    # Adversarial: wrong degree (MBA) citing Circular 870 must not verify.
+    claim_wrong_deg = {**claim_ok, "exam": "3rd semester MBA"}
+    assert verifier.verify(claim_wrong_deg, hits_870)["result"] == "not_found"
+
+    # Adversarial: wrong semester (8th semester B.E.) citing Circular 870 must not verify.
+    claim_wrong_sem = {**claim_ok, "exam": "8th semester B.E"}
+    assert verifier.verify(claim_wrong_sem, hits_870)["result"] == "not_found"
+
+    # Adversarial: wrong notice date citing Circular 870 must contradict.
+    claim_wrong_date = {**claim_ok, "notice_date": "2026-12-15"}
+    assert verifier.verify(claim_wrong_date, hits_870)["result"] == "contradicts"
+
+
+def test_781_hostel_tuition_refund_false_positive_rejected_and_genuine_preserved(monkeypatch):
+    hits_781 = [
+        {
+            "text": (
+                "Ref. No.VTU/BGM/Reg(E)/PS/Circular/2026-2027/781 Date: 10 AUG 2026 CIRCULAR "
+                "Sub: Application for various documents issued from Examination Section - reg."
+            ),
+            "circular_no": "VTU/BGM/Reg(E)/PS/Circular/2026-2027/781",
+            "date": None,
+            "file": "2026-08_application_04.pdf",
+            "page": 1,
+        },
+        {
+            "text": (
+                "With reference to the above, documents obtained through Electronic Document "
+                "Delivery and Tracking System (eddts portal: URL-https://vtu.ac.in/en/online-fee-payment-2/) "
+                "1) Application for the Issue of Official Transcripts."
+            ),
+            "circular_no": "VTU/BGM/Reg(E)/PS/Circular/2026-2027/781",
+            "date": None,
+            "file": "2026-08_application_04.pdf",
+            "page": 1,
+        },
+    ]
+    monkeypatch.setattr(
+        verifier,
+        "chat_json",
+        lambda *a, **kw: {"result": "supports", "hit_index": 0},
+    )
+
+    # Exact false-positive case: hostel tuition fee refund citing Circular 781 must be rejected.
+    claim_refund = {
+        "event": "tuition fee refund application",
+        "exam": None,
+        "new_date": None,
+        "circular_no": "VTU/BGM/Reg(E)/PS/Circular/2026-2027/781",
+        "issuer": "VTU",
+        "notice_date": None,
+        "is_negated": False,
+    }
+    assert verifier.verify(claim_refund, hits_781)["result"] == "not_found"
+
+    # Adversarial variations using generic words ("application", "notice", "information")
+    for adv_event in (
+        "hostel fee waiver notice",
+        "scholarship disbursement information",
+        "mess fee refund application",
+    ):
+        adv_claim = {**claim_refund, "event": adv_event}
+        assert verifier.verify(adv_claim, hits_781)["result"] == "not_found"
+
+    # Genuine Circular 781 application claim must still verify.
+    monkeypatch.setattr(
+        verifier,
+        "chat_json",
+        lambda *a, **kw: {"result": "supports", "hit_index": 1},
+    )
+    claim_genuine = {
+        **claim_refund,
+        "event": "obtaining documents through eddts portal",
+    }
+    res_ok = verifier.verify(claim_genuine, hits_781)
+    assert res_ok["result"] == "supports"
+    assert res_ok["file"] == "2026-08_application_04.pdf"
+
+
+def test_wrong_scheme_and_non_vtu_university_citing_vtu_circular_rejected(monkeypatch):
+    p4_text = (
+        "Visvesvaraya Technological University, Belagavi Revised DraftTime Table forEligible Students of "
+        "B.E./B.Tech., Summer / Makeup (IlI & IV)&Makeup(V toVII Sem)Examinations,June/July 2026 "
+        "B.E.(2022 Scheme) III - Semester Date, Day 17-09-2026,Thursday B**302"
+    )
+    hits_870 = [
+        {
+            "text": p4_text,
+            "circular_no": "VTU/Exam/QPDS/CW(1)/2026-2027/870",
+            "date": "2026-08-22",
+            "file": "2026-08_timetable_02.pdf",
+            "page": 4,
+        }
+    ]
+    monkeypatch.setattr(
+        verifier,
+        "chat_json",
+        lambda *a, **kw: {"result": "supports", "hit_index": 0},
+    )
+
+    # 2018 Scheme claim must be preserved in exam and rejected against 2022 Scheme evidence.
+    claim_scheme = claim_extractor.extract_claim(
+        "VTU circular VTU/Exam/QPDS/CW(1)/2026-2027/870 dated 22.08.2026 regarding 3rd semester B.E. 2018 Scheme timetable."
+    )
+    assert "2018" in (claim_scheme["exam"] or "")
+    assert verifier.verify(claim_scheme, hits_870)["result"] == "not_found"
+
+    # Explicit non-VTU university ("Anna University") citing a VTU circular ID must keep Anna University as issuer and fail grounding.
+    claim_uni = claim_extractor.extract_claim(
+        "Anna University circular VTU/Exam/QPDS/CW(1)/2026-2027/870 dated 22.08.2026 regarding 3rd semester B.E. timetable."
+    )
+    assert claim_uni["issuer"] == "Anna University"
+    assert verifier.verify(claim_uni, hits_870)["result"] == "not_found"
+
+
+def test_hallucinated_cancellation_rejected_on_document_notice(monkeypatch):
+    monkeypatch.setattr(
+        claim_extractor,
+        "chat_json",
+        lambda *a, **kw: {
+            "event": "cancellation",
+            "exam": None,
+            "new_date": None,
+            "circular_no": "VTU/BGM/Reg(E)/PS/Circular/2026-2027/781",
+            "issuer": "VTU",
+            "notice_date": None,
+        },
+    )
+    claim = claim_extractor.extract_claim(
+        "VTU circular VTU/BGM/Reg(E)/PS/Circular/2026-2027/781 regarding obtaining documents through eddts portal."
+    )
+    assert claim["event"] == "obtaining documents through eddts portal"
+
+
+def test_structured_regarding_circular_avoids_llm_and_date_not_circular_no(monkeypatch):
+    # Structured circular with "regarding <subject>" should extract deterministically without calling LLM.
+    monkeypatch.setattr(
+        claim_extractor,
+        "chat_json",
+        lambda *a, **kw: (_ for _ in ()).throw(AssertionError("LLM should not be called")),
+    )
+    c781 = claim_extractor.extract_claim(
+        "VTU circular VTU/BGM/Reg(E)/PS/Circular/2026-2027/781 regarding obtaining documents through eddts portal."
+    )
+    assert c781["event"] == "obtaining documents through eddts portal"
+    assert c781["circular_no"] == "VTU/BGM/Reg(E)/PS/Circular/2026-2027/781"
+
+    # Even if LLM proposes a date as circular_no, it must be rejected.
+    monkeypatch.setattr(
+        claim_extractor,
+        "chat_json",
+        lambda *a, **kw: {
+            "event": "tuition fee refund application",
+            "exam": "B.E.",
+            "new_date": None,
+            "circular_no": "10.08.2026",
+            "issuer": "Anna University",
+            "notice_date": "2026-08-10",
+        },
+    )
+    c_anna = claim_extractor.extract_claim(
+        "Anna University circular dated 10.08.2026 regarding tuition fee refund for B.E. students."
+    )
+    assert c_anna["circular_no"] is None
+
+
+def test_possible_and_proposed_ambiguity_handling_and_confirmed_preservation(monkeypatch):
+    monkeypatch.setattr(
+        verifier,
+        "chat_json",
+        lambda *a, **kw: {"result": "supports", "hit_index": 0},
+    )
+
+    # 1. "possible postponement" must NOT confirm deterministically; even if LLM returns
+    # bare "postponement", uncertainty is preserved and verifier rejects it.
+    monkeypatch.setattr(
+        claim_extractor,
+        "chat_json",
+        lambda *a, **kw: {
+            "event": "postponement",
+            "exam": "3rd semester",
+            "new_date": None,
+            "circular_no": "VTU/BGM/2026/101",
+            "issuer": "VTU",
+            "notice_date": None,
+        },
+    )
+    c_possible = claim_extractor.extract_claim(
+        "VTU circular VTU/BGM/2026/101 regarding possible postponement of 3rd semester exams."
+    )
+    assert c_possible["event"] != "postponement"
+    assert verifier.verify(
+        c_possible,
+        [
+            {
+                "text": "VTU/BGM/2026/101: 3rd semester exams are postponed to 15.12.2026.",
+                "circular_no": "VTU/BGM/2026/101",
+                "file": "p101.pdf",
+                "page": 1,
+            }
+        ],
+    )["result"] == "not_found"
+
+    # 2. "proposed timetable" must NOT become bare "timetable" and must NOT verify against
+    # an ordinary approved timetable that does not say "proposed".
+    monkeypatch.setattr(
+        claim_extractor,
+        "chat_json",
+        lambda *a, **kw: {
+            "event": "timetable",
+            "exam": "3rd semester B.E",
+            "new_date": None,
+            "circular_no": "VTU/Exam/QPDS/CW(1)/2026-2027/870",
+            "issuer": "VTU",
+            "notice_date": "2026-08-22",
+        },
+    )
+    c_proposed = claim_extractor.extract_claim(
+        "VTU circular VTU/Exam/QPDS/CW(1)/2026-2027/870 dated 22.08.2026 regarding proposed timetable for 3rd semester B.E. exams."
+    )
+    assert c_proposed["event"] == "proposed timetable"
+    monkeypatch.setattr(
+        verifier,
+        "chat_json",
+        lambda *a, **kw: {"result": "supports", "hit_index": 0},
+    )
+    approved_hit = {
+        "text": "VTU/Exam/QPDS/CW(1)/2026-2027/870 Date: 22.08.2026 Time Table for 3rd semester B.E. examinations.",
+        "circular_no": "VTU/Exam/QPDS/CW(1)/2026-2027/870",
+        "date": "2026-08-22",
+        "file": "approved.pdf",
+        "page": 1,
+    }
+    assert verifier.verify(c_proposed, [approved_hit])["result"] == "not_found"
+
+    # 3. Genuine confirmed postponement (even with unrelated "as early as possible" wording) still verifies.
+    c_confirmed = claim_extractor.extract_claim(
+        "VTU circular VTU/BGM/2026/105: 3rd semester B.E. exams postponed to 15.12.2026; colleges to inform students as early as possible."
+    )
+    assert c_confirmed["event"] == "postponement"
+    assert c_confirmed["new_date"] == "2026-12-15"
+
+
+def test_generic_regarding_notice_rejected_and_circular_alone_cannot_verify(monkeypatch):
+    monkeypatch.setattr(
+        claim_extractor,
+        "chat_json",
+        lambda *a, **kw: {
+            "event": "notice",
+            "exam": None,
+            "new_date": None,
+            "circular_no": "VTU/BGM/Reg(E)/PS/Circular/2026-2027/781",
+            "issuer": "VTU",
+            "notice_date": None,
+        },
+    )
+    for generic_msg in (
+        "VTU circular VTU/BGM/Reg(E)/PS/Circular/2026-2027/781 regarding notice.",
+        "VTU circular VTU/BGM/Reg(E)/PS/Circular/2026-2027/781 regarding circular information.",
+        "VTU circular VTU/BGM/Reg(E)/PS/Circular/2026-2027/781 regarding update details.",
+        "VTU circular VTU/BGM/Reg(E)/PS/Circular/2026-2027/781 regarding 781.",
+    ):
+        claim = claim_extractor.extract_claim(generic_msg)
+        assert claim["event"] is None
+        assert verifier.verify(
+            claim,
+            [
+                {
+                    "text": "VTU/BGM/Reg(E)/PS/Circular/2026-2027/781 Sub: Application for various documents.",
+                    "circular_no": "VTU/BGM/Reg(E)/PS/Circular/2026-2027/781",
+                    "file": "2026-08_application_04.pdf",
+                    "page": 1,
+                }
+            ],
+        )["result"] == "not_found"
+
+
+def test_automatic_promotion_deterministic_extraction_and_ungrounded_skip(monkeypatch):
+    def _fail_llm(*a, **kw):
+        raise AssertionError("chat_json should not be called")
+
+    monkeypatch.setattr(claim_extractor, "chat_json", _fail_llm)
+    monkeypatch.setattr(verifier, "chat_json", _fail_llm)
+
+    claim = claim_extractor.extract_claim(
+        "VTU circular VTU/Exam/QPDS/CW(1)/2026-2027/870 dated 22.08.2026 announces automatic promotion for 3rd semester B.E. students."
+    )
+    assert claim["event"] == "auto-promotion"
+    assert claim["circular_no"] == "VTU/Exam/QPDS/CW(1)/2026-2027/870"
+
+    res = verifier.verify(
+        claim,
+        [
+            {
+                "text": "VTU/Exam/QPDS/CW(1)/2026-2027/870 Date: 22.08.2026 Time Table for III Semester B.E. examinations.",
+                "circular_no": "VTU/Exam/QPDS/CW(1)/2026-2027/870",
+                "date": "2026-08-22",
+                "file": "2026-08_timetable_02.pdf",
+                "page": 4,
+            }
+        ],
+    )
+    assert res["result"] == "not_found"
+
+
+def test_unrelated_admin_claim_matching_circular_skips_llm_contradiction_call(monkeypatch):
+    def _fail_llm(*a, **kw):
+        raise AssertionError("chat_json should not be called for unrelated admin hit")
+
+    monkeypatch.setattr(verifier, "chat_json", _fail_llm)
+    claim = {
+        "event": "tuition fee refund",
+        "exam": None,
+        "new_date": None,
+        "circular_no": "VTU/BGM/Reg(E)/PS/Circular/2026-2027/781",
+        "issuer": "VTU",
+        "is_negated": False,
+    }
+    hit = {
+        "text": "VTU/BGM/Reg(E)/PS/Circular/2026-2027/781 Sub: Obtaining EDDTS and official documents through online application portal.",
+        "circular_no": "VTU/BGM/Reg(E)/PS/Circular/2026-2027/781",
+        "file": "2026-08_application_04.pdf",
+        "page": 1,
+    }
+    hit_no_event_no_date = {
+        "text": "VTU/BGM/Reg(E)/PS/Circular/2026-2027/781 Principals are informed to bring the contents to the notice of concerned.",
+        "circular_no": "VTU/BGM/Reg(E)/PS/Circular/2026-2027/781",
+        "file": "2026-08_application_04.pdf",
+        "page": 1,
+    }
+    res = verifier.verify(claim, [hit, hit_no_event_no_date])
+    assert res["result"] == "not_found"
+
+
+def test_synthetic_ocr_and_notice_robustness(monkeypatch):
+    """Synthetic robustness suite for OCR spacing/char noise, missing fields, and conflict traps."""
+    # 1. Broken words, missing spaces, and OCR 'IlI' Roman numeral in timetable evidence.
+    monkeypatch.setattr(verifier, "chat_json", lambda *a, **kw: {"result": "supports", "hit_index": 0})
+    claim_tt = claim_extractor.extract_claim(
+        "VTU circular VTU/Exam/QPDS/CW(1)/2026-2027/870 dated 22.08.2026 regarding 3rd semester B.E. timetable."
+    )
+    ocr_hit = {
+        "text": (
+            "VTU/Exam/QPDS/CW(1)/2026-2027/870 Date:22.08.2026 "
+            "DraftTimeTable for Eligible Students of B.E./B.Tech. (IlI - Semester) Examinations."
+        ),
+        "circular_no": "VTU/Exam/QPDS/CW(1)/2026-2027/870",
+        "date": "2026-08-22",
+        "file": "synthetic_ocr_tt.pdf",
+        "page": 1,
+    }
+    assert verifier.verify(claim_tt, [ocr_hit])["result"] == "supports"
+
+    # 2. OCR 'o5-12-2023' vs '12 DEC 2023' issue date contradiction (synthetic 4837-style fixture).
+    claim_4837_bad = {
+        "event": "Appointment of Ombudsperson",
+        "exam": None,
+        "new_date": None,
+        "circular_no": "VTU/BGM/Aca/SA/Cirs/2023-24/4837",
+        "issuer": "VTU",
+        "notice_date": "2023-12-05",
+        "is_negated": False,
+    }
+    ocr_4837 = {
+        "text": (
+            "REF: VTU/BGM/Aca/SA/Cirs/2023-24/4837 DATE: 12 DEC 2023 NOTIFICATION "
+            "Sub: Appointment of OMBUDSPERSON. Ref: 2. Hon'ble Vice Chancellor's approval dated o5-12-2023."
+        ),
+        "circular_no": "VTU/BGM/Aca/SA/Cirs/2023-24/4837",
+        "date": "2023-12-12",
+        "file": "synthetic_4837.pdf",
+        "page": 1,
+    }
+    assert verifier.verify(claim_4837_bad, [ocr_4837])["result"] == "contradicts"
+
+    # 3. Missing university, date, and circular number with unverified revised date must remain not_found.
+    claim_missing = {
+        "event": "postponement",
+        "exam": "3rd semester",
+        "new_date": "2026-12-15",
+        "circular_no": None,
+        "issuer": None,
+        "notice_date": None,
+        "is_negated": False,
+    }
+    assert verifier.verify(claim_missing, [ocr_hit])["result"] == "not_found"
+
+    # 4. Conflicting evidence across multi-page hits blocks support.
+    claim_p = {
+        "event": "postponement",
+        "exam": "3rd semester",
+        "new_date": "2026-12-15",
+        "circular_no": "VTU/2026/100",
+        "issuer": "VTU",
+        "is_negated": False,
+    }
+    multi_page = [
+        {"text": "VTU/2026/100: 3rd semester exams postponed to 15.12.2026.", "circular_no": "VTU/2026/100", "file": "m.pdf", "page": 1},
+        {"text": "VTU/2026/100: Revised order - 3rd semester postponement withdrawn; exams on 10.12.2026.", "circular_no": "VTU/2026/100", "file": "m.pdf", "page": 2},
+    ]
+    assert verifier.verify(claim_p, multi_page)["result"] in {"not_found", "contradicts"}
+
+
+def test_draft_timetable_ocr_variants_and_negative_guards(monkeypatch):
+    monkeypatch.setattr(claim_extractor, "chat_json", lambda *a, **kw: (_ for _ in ()).throw(AssertionError("chat_json should not be called")))
+    monkeypatch.setattr(verifier, "chat_json", lambda *a, **kw: {"result": "supports", "hit_index": 0})
+
+    ocr_hit = {
+        "text": (
+            "VTU/Exam/QPDS/CW(1)/2026-2027/870 Date: 22.08.2026 "
+            "DraftTime Table for Eligible Students of B.E./B.Tech. (IlI - Semester) B.E.(2022 Scheme) Examinations."
+        ),
+        "circular_no": "VTU/Exam/QPDS/CW(1)/2026-2027/870",
+        "date": "2026-08-22",
+        "file": "2026-08_timetable_02.pdf",
+        "page": 4,
+    }
+
+    for phrase in ("timetable", "time table", "DraftTime Table", "DraftTimeTable"):
+        c = claim_extractor.extract_claim(
+            f"VTU circular VTU/Exam/QPDS/CW(1)/2026-2027/870 dated 22.08.2026 regarding {phrase} for 3rd semester B.E./B.Tech."
+        )
+        assert c["event"] == "timetable"
+        assert c["circular_no"] == "VTU/Exam/QPDS/CW(1)/2026-2027/870"
+        assert c["notice_date"] == "2026-08-22"
+        assert verifier.verify(c, [ocr_hit])["result"] == "supports"
+
+    # Negative guards: wrong degree, wrong semester, wrong scheme, wrong date, unrelated circular.
+    c_mba = claim_extractor.extract_claim(
+        "VTU circular VTU/Exam/QPDS/CW(1)/2026-2027/870 dated 22.08.2026 regarding DraftTimeTable for 3rd semester MBA."
+    )
+    assert verifier.verify(c_mba, [ocr_hit])["result"] == "not_found"
+
+    c_sem8 = claim_extractor.extract_claim(
+        "VTU circular VTU/Exam/QPDS/CW(1)/2026-2027/870 dated 22.08.2026 regarding DraftTimeTable for 8th semester B.E."
+    )
+    assert verifier.verify(c_sem8, [ocr_hit])["result"] == "not_found"
+
+    c_scheme = claim_extractor.extract_claim(
+        "VTU circular VTU/Exam/QPDS/CW(1)/2026-2027/870 dated 22.08.2026 regarding DraftTimeTable for 3rd semester B.E. 2018 Scheme."
+    )
+    assert verifier.verify(c_scheme, [ocr_hit])["result"] == "not_found"
+
+    c_date = claim_extractor.extract_claim(
+        "VTU circular VTU/Exam/QPDS/CW(1)/2026-2027/870 dated 15.12.2026 regarding DraftTimeTable for 3rd semester B.E."
+    )
+    assert verifier.verify(c_date, [ocr_hit])["result"] == "contradicts"
+
+    c_other_circ = claim_extractor.extract_claim(
+        "VTU circular VTU/Exam/QPDS/CW(1)/2026-2027/9999 dated 22.08.2026 regarding DraftTimeTable for 3rd semester B.E."
+    )
+    assert verifier.verify(c_other_circ, [ocr_hit])["result"] == "not_found"
+
+
+def test_automatic_promotion_deterministic_extraction_and_ungrounded_skip(monkeypatch):
+    def _fail_llm(*a, **kw):
+        raise AssertionError("chat_json should not be called")
+
+    monkeypatch.setattr(claim_extractor, "chat_json", _fail_llm)
+    monkeypatch.setattr(verifier, "chat_json", _fail_llm)
+
+    claim = claim_extractor.extract_claim(
+        "VTU circular VTU/Exam/QPDS/CW(1)/2026-2027/870 dated 22.08.2026 announces automatic promotion for 3rd semester B.E. students."
+    )
+    assert claim["event"] == "auto-promotion"
+    assert claim["circular_no"] == "VTU/Exam/QPDS/CW(1)/2026-2027/870"
+
+    res = verifier.verify(
+        claim,
+        [
+            {
+                "text": "VTU/Exam/QPDS/CW(1)/2026-2027/870 Date: 22.08.2026 Time Table for III Semester B.E. examinations.",
+                "circular_no": "VTU/Exam/QPDS/CW(1)/2026-2027/870",
+                "date": "2026-08-22",
+                "file": "2026-08_timetable_02.pdf",
+                "page": 4,
+            }
+        ],
+    )
+    assert res["result"] == "not_found"
+
+
+def test_unrelated_admin_claim_matching_circular_skips_llm_contradiction_call(monkeypatch):
+    def _fail_llm(*a, **kw):
+        raise AssertionError("chat_json should not be called for unrelated admin hit")
+
+    monkeypatch.setattr(verifier, "chat_json", _fail_llm)
+    claim = {
+        "event": "tuition fee refund",
+        "exam": None,
+        "new_date": None,
+        "circular_no": "VTU/BGM/Reg(E)/PS/Circular/2026-2027/781",
+        "issuer": "VTU",
+        "is_negated": False,
+    }
+    hit = {
+        "text": "VTU/BGM/Reg(E)/PS/Circular/2026-2027/781 Sub: Obtaining EDDTS and official documents through online application portal.",
+        "circular_no": "VTU/BGM/Reg(E)/PS/Circular/2026-2027/781",
+        "file": "2026-08_application_04.pdf",
+        "page": 1,
+    }
+    hit_no_event_no_date = {
+        "text": "VTU/BGM/Reg(E)/PS/Circular/2026-2027/781 Principals are informed to bring the contents to the notice of concerned.",
+        "circular_no": "VTU/BGM/Reg(E)/PS/Circular/2026-2027/781",
+        "file": "2026-08_application_04.pdf",
+        "page": 1,
+    }
+    res = verifier.verify(claim, [hit, hit_no_event_no_date])
+    assert res["result"] == "not_found"
+
+
+def test_synthetic_ocr_and_notice_robustness(monkeypatch):
+    """Synthetic robustness suite for OCR spacing/char noise, missing fields, and conflict traps."""
+    # 1. Broken words, missing spaces, and OCR 'IlI' Roman numeral in timetable evidence.
+    monkeypatch.setattr(verifier, "chat_json", lambda *a, **kw: {"result": "supports", "hit_index": 0})
+    claim_tt = claim_extractor.extract_claim(
+        "VTU circular VTU/Exam/QPDS/CW(1)/2026-2027/870 dated 22.08.2026 regarding 3rd semester B.E. timetable."
+    )
+    ocr_hit = {
+        "text": (
+            "VTU/Exam/QPDS/CW(1)/2026-2027/870 Date:22.08.2026 "
+            "DraftTimeTable for Eligible Students of B.E./B.Tech. (IlI - Semester) Examinations."
+        ),
+        "circular_no": "VTU/Exam/QPDS/CW(1)/2026-2027/870",
+        "date": "2026-08-22",
+        "file": "synthetic_ocr_tt.pdf",
+        "page": 1,
+    }
+    assert verifier.verify(claim_tt, [ocr_hit])["result"] == "supports"
+
+    # 2. OCR 'o5-12-2023' vs '12 DEC 2023' issue date contradiction (synthetic 4837-style fixture).
+    claim_4837_bad = {
+        "event": "Appointment of Ombudsperson",
+        "exam": None,
+        "new_date": None,
+        "circular_no": "VTU/BGM/Aca/SA/Cirs/2023-24/4837",
+        "issuer": "VTU",
+        "notice_date": "2023-12-05",
+        "is_negated": False,
+    }
+    ocr_4837 = {
+        "text": (
+            "REF: VTU/BGM/Aca/SA/Cirs/2023-24/4837 DATE: 12 DEC 2023 NOTIFICATION "
+            "Sub: Appointment of OMBUDSPERSON. Ref: 2. Hon'ble Vice Chancellor's approval dated o5-12-2023."
+        ),
+        "circular_no": "VTU/BGM/Aca/SA/Cirs/2023-24/4837",
+        "date": "2023-12-12",
+        "file": "synthetic_4837.pdf",
+        "page": 1,
+    }
+    assert verifier.verify(claim_4837_bad, [ocr_4837])["result"] == "contradicts"
+
+    # 3. Missing university, date, and circular number with unverified revised date must remain not_found.
+    claim_missing = {
+        "event": "postponement",
+        "exam": "3rd semester",
+        "new_date": "2026-12-15",
+        "circular_no": None,
+        "issuer": None,
+        "notice_date": None,
+        "is_negated": False,
+    }
+    assert verifier.verify(claim_missing, [ocr_hit])["result"] == "not_found"
+
+    # 4. Conflicting evidence across multi-page hits blocks support.
+    claim_p = {
+        "event": "postponement",
+        "exam": "3rd semester",
+        "new_date": "2026-12-15",
+        "circular_no": "VTU/2026/100",
+        "issuer": "VTU",
+        "is_negated": False,
+    }
+    multi_page = [
+        {"text": "VTU/2026/100: 3rd semester exams postponed to 15.12.2026.", "circular_no": "VTU/2026/100", "file": "m.pdf", "page": 1},
+        {"text": "VTU/2026/100: Revised order - 3rd semester postponement withdrawn; exams on 10.12.2026.", "circular_no": "VTU/2026/100", "file": "m.pdf", "page": 2},
+    ]
+    assert verifier.verify(claim_p, multi_page)["result"] in {"not_found", "contradicts"}
+
+
+def test_draft_timetable_ocr_variants_and_negative_guards(monkeypatch):
+    monkeypatch.setattr(claim_extractor, "chat_json", lambda *a, **kw: (_ for _ in ()).throw(AssertionError("chat_json should not be called")))
+    monkeypatch.setattr(verifier, "chat_json", lambda *a, **kw: {"result": "supports", "hit_index": 0})
+
+    ocr_hit = {
+        "text": (
+            "VTU/Exam/QPDS/CW(1)/2026-2027/870 Date: 22.08.2026 "
+            "DraftTime Table for Eligible Students of B.E./B.Tech. (IlI - Semester) B.E.(2022 Scheme) Examinations."
+        ),
+        "circular_no": "VTU/Exam/QPDS/CW(1)/2026-2027/870",
+        "date": "2026-08-22",
+        "file": "2026-08_timetable_02.pdf",
+        "page": 4,
+    }
+
+    for phrase in ("timetable", "time table", "DraftTime Table", "DraftTimeTable"):
+        c = claim_extractor.extract_claim(
+            f"VTU circular VTU/Exam/QPDS/CW(1)/2026-2027/870 dated 22.08.2026 regarding {phrase} for 3rd semester B.E./B.Tech."
+        )
+        assert c["event"] == "timetable"
+        assert c["circular_no"] == "VTU/Exam/QPDS/CW(1)/2026-2027/870"
+        assert c["notice_date"] == "2026-08-22"
+        assert verifier.verify(c, [ocr_hit])["result"] == "supports"
+
+    # Negative guards: wrong degree, wrong semester, wrong scheme, wrong date, unrelated circular.
+    c_mba = claim_extractor.extract_claim(
+        "VTU circular VTU/Exam/QPDS/CW(1)/2026-2027/870 dated 22.08.2026 regarding DraftTimeTable for 3rd semester MBA."
+    )
+    assert verifier.verify(c_mba, [ocr_hit])["result"] == "not_found"
+
+    c_sem8 = claim_extractor.extract_claim(
+        "VTU circular VTU/Exam/QPDS/CW(1)/2026-2027/870 dated 22.08.2026 regarding DraftTimeTable for 8th semester B.E."
+    )
+    assert verifier.verify(c_sem8, [ocr_hit])["result"] == "not_found"
+
+    c_scheme = claim_extractor.extract_claim(
+        "VTU circular VTU/Exam/QPDS/CW(1)/2026-2027/870 dated 22.08.2026 regarding DraftTimeTable for 3rd semester B.E. 2018 Scheme."
+    )
+    assert verifier.verify(c_scheme, [ocr_hit])["result"] == "not_found"
+
+    c_date = claim_extractor.extract_claim(
+        "VTU circular VTU/Exam/QPDS/CW(1)/2026-2027/870 dated 15.12.2026 regarding DraftTimeTable for 3rd semester B.E."
+    )
+    assert verifier.verify(c_date, [ocr_hit])["result"] == "contradicts"
+
+    c_other_circ = claim_extractor.extract_claim(
+        "VTU circular VTU/Exam/QPDS/CW(1)/2026-2027/9999 dated 22.08.2026 regarding DraftTimeTable for 3rd semester B.E."
+    )
+    assert verifier.verify(c_other_circ, [ocr_hit])["result"] == "not_found"
