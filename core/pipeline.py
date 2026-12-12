@@ -101,6 +101,23 @@ def verify_notice(message: str) -> Dict[str, Any]:
             "error": f"Stage 'extract_claim' failed: {exc}",
         }
 
+    has_claim = any(claim.get(k) for k in ("event", "circular_no", "new_date"))
+    if not has_claim:
+        return {
+            "verdict": "Unverified",
+            "claim": claim,
+            "evidence": {
+                "result": "not_found",
+                "circular_no": None,
+                "file": None,
+                "page": None,
+                "clause": None,
+            },
+            "flags": [],
+            "hits": [],
+            "reason": "no_claim_fields",
+        }
+
     # Stage 2: Search evidence
     try:
         query = build_query(claim, message)

@@ -34,7 +34,7 @@ def test_pipeline_contradicts_gives_contradicted(monkeypatch):
     monkeypatch.setattr(
         pipeline,
         "extract_claim",
-        lambda msg: {"circular_no": None, "new_date": None},
+        lambda msg: {"circular_no": None, "new_date": None, "event": "exam"},
     )
     monkeypatch.setattr(
         pipeline,
@@ -57,7 +57,7 @@ def test_pipeline_not_found_gives_unverified(monkeypatch):
     monkeypatch.setattr(
         pipeline,
         "extract_claim",
-        lambda msg: {"circular_no": None, "new_date": None},
+        lambda msg: {"circular_no": None, "new_date": None, "event": "exam"},
     )
     monkeypatch.setattr(pipeline, "search", lambda q: [])
     monkeypatch.setattr(
@@ -107,7 +107,7 @@ def test_pipeline_stage_raises_gives_unverified_with_error(monkeypatch):
     monkeypatch.setattr(
         pipeline,
         "extract_claim",
-        lambda msg: {"circular_no": None, "new_date": None},
+        lambda msg: {"circular_no": None, "new_date": None, "event": "exam"},
     )
     monkeypatch.setattr(pipeline, "search", broken_search)
 
@@ -151,3 +151,92 @@ def test_known_numbers_ignores_rows_not_hand_verified(tmp_path, monkeypatch):
 
     assert nums == {"vtu/exam/qpds/cw(1)/2026-2027/870"}
     assert "vtu/bgm/reg(e)/ps/circular/2026-2027/7" not in nums
+
+
+def test_empty_claim_is_unverified_even_if_verifier_supports(monkeypatch):
+    """Empty claim (only issuer set) must return Unverified with reason 'no_claim_fields'."""
+    monkeypatch.setattr(
+        pipeline,
+        "extract_claim",
+        lambda msg: {
+            "event": None,
+            "circular_no": None,
+            "new_date": None,
+            "issuer": "Anna University",
+        },
+    )
+    monkeypatch.setattr(
+        pipeline,
+        "search",
+        lambda q: [{"text": "Some circular text", "score": 0.9}],
+    )
+    monkeypatch.setattr(
+        pipeline,
+        "verify",
+        lambda claim, hits: {"result": "supports", "clause": "Some clause"},
+    )
+
+    res = pipeline.verify_notice("Anna University notice without claim fields")
+    assert res["verdict"] == "Unverified"
+    assert res.get("reason") == "no_claim_fields"
+
+
+def test_empty_claim_skips_search_and_verify(monkeypatch):
+    """Empty claim must short-circuit before calling search or verify."""
+    search_called = False
+    verify_called = False
+
+    def fake_search(q):
+        nonlocal search_called
+        search_called = True
+        return [{"text": "Some circular text", "score": 0.9}]
+
+    def fake_verify(claim, hits):
+        nonlocal verify_called
+        verify_called = True
+        return {"result": "supports", "clause": "Some clause"}
+
+    monkeypatch.setattr(
+        pipeline,
+        "extract_claim",
+        lambda msg: {
+            "event": None,
+            "circular_no": None,
+            "new_date": None,
+            "issuer": "Anna University",
+        },
+    )
+    monkeypatch.setattr(pipeline, "search", fake_search)
+    monkeypatch.setattr(pipeline, "verify", fake_verify)
+
+    res = pipeline.verify_notice("Anna University notice without claim fields")
+    assert res["verdict"] == "Unverified"
+    assert res.get("reason") == "no_claim_fields"
+    assert search_called is False
+    assert verify_called is False
+
+
+def test_claim_with_event_still_follows_normal_flow(monkeypatch):
+    """Claim with event set proceeds normally to search, verify, and decide."""
+    monkeypatch.setattr(
+        pipeline,
+        "extract_claim",
+        lambda msg: {
+            "event": "postponement",
+            "circular_no": None,
+            "new_date": None,
+        },
+    )
+    monkeypatch.setattr(
+        pipeline,
+        "search",
+        lambda q: [{"text": "Official postponement circular", "score": 0.95}],
+    )
+    monkeypatch.setattr(
+        pipeline,
+        "verify",
+        lambda claim, hits: {"result": "supports", "clause": "Exams postponed"},
+    )
+
+    res = pipeline.verify_notice("Exams are postponed")
+    assert res["verdict"] == "Verified"
