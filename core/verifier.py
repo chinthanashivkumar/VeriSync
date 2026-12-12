@@ -243,11 +243,19 @@ def _compact_hit_text_with_meta(
         return normalized[:max_chars].rstrip(), True
 
     specific_tokens, generic_tokens = _claim_search_tokens(claim)
+    claim_exam = claim.get("exam") if isinstance(claim, dict) else None
+    c_sems, c_degs, _c_modes = _extract_exam_profile(claim_exam) if claim_exam else (set(), set(), set())
     scored = []
     for idx, seg in enumerate(segments):
         seg_low = seg.lower()
         score = sum(3 for tok in specific_tokens if tok in seg_low)
         score += min(2, sum(1 for tok in generic_tokens if tok in seg_low))
+        if c_sems or c_degs:
+            s_sems, s_degs, _s_modes = _extract_exam_profile(seg)
+            if c_degs and (c_degs & s_degs):
+                score += 6
+            if c_sems and (c_sems & s_sems):
+                score += 6
         if _STRONG_EVIDENCE_CUE_RE.search(seg_low):
             score += 6
         if _EVIDENCE_CUE_RE.search(seg_low):
@@ -310,12 +318,19 @@ def _compact_hit_text_with_meta(
         }
         has_unkept_date = bool(seg_dates - kept_dates)
         cue_check_text = _REF_NO_LABEL_RE.sub(" ", dropped_text)
+        cue_check_text = re.sub(r"\b(?:Sl\.?|S1\.?)?\s*No\.", " ", cue_check_text, flags=re.IGNORECASE)
         has_important_cue = bool(
             _STRONG_EVIDENCE_CUE_RE.search(cue_check_text)
             or _AMBIGUOUS_CLAUSE_RE.search(cue_check_text)
             or _SEMANTIC_CONTRADICTION_CUE_RE.search(cue_check_text)
         )
-        if has_unkept_date or has_important_cue:
+        ignore_unkept_row_dates = (
+            isinstance(claim, dict)
+            and str(claim.get("event") or "").strip().lower() == "timetable"
+            and _normalize_iso_date(claim.get("new_date")) is None
+            and bool(str(claim.get("circular_no") or "").strip())
+        )
+        if (has_unkept_date and not ignore_unkept_row_dates) or has_important_cue:
             omitted_important = True
             break
 
@@ -359,7 +374,8 @@ _AMBIGUOUS_CLAUSE_RE = re.compile(
     r"to\s+be\s+(?:announced|notified|intimated|confirmed)|awaited|"
     r"pending(?:\s+(?:approval|ratification|confirmation|orders?))?|"
     r"awaiting\s+(?:approval|ratification|confirmation|orders?)|"
-    r"subject\s+to(?:\s+approval)?|tentative|proposed|likely|may\s+(?:be|continue))\b",
+    r"subject\s+to(?:\s+approval)?|tentative|proposed|likely|"
+    r"may\s+(?:be(?!\s+(?:obtained|downloaded|submitted|collected|applied|availed|checked|viewed|accessed)\b)|continue))\b",
     re.IGNORECASE,
 )
 
@@ -409,6 +425,7 @@ _SEM_TOKEN_MAP = {
     "3rd": "3",
     "third": "3",
     "iii": "3",
+    "ili": "3",
     "4th": "4",
     "fourth": "4",
     "iv": "4",
@@ -428,12 +445,12 @@ _SEM_TOKEN_MAP = {
 
 _SEM_ORD_PATTERN = (
     r"(?:1st|2nd|3rd|[4-8]th|first|second|third|fourth|fifth|sixth|seventh|eighth|"
-    r"VIII|VII|VI|IV|III|II|I|V)"
+    r"VIII|VII|VI|IV|III|IlI|II|I|V)"
 )
 
 _SEM_GROUP_BEFORE_RE = re.compile(
     rf"\b({_SEM_ORD_PATTERN}(?:\s*(?:/|&|,|\band\b|\bto\b|-)\s*{_SEM_ORD_PATTERN})*)"
-    rf"\s*sem(?:ester)?s?\b",
+    rf"\s*\)?\s*(?:-\s*)?sem(?:ester)?s?\b",
     re.IGNORECASE,
 )
 
@@ -744,6 +761,27 @@ def _extract_hit_dates(
                 if clause in relevant_set:
                     revised.add(iso)
 
+    # Handle OCR table layouts where "Scheduled" / "Rescheduled" column headers appear
+    # on preceding lines before "<old_date> <new_date>" row pairs.
+    table_hdr = re.search(
+        r"\bScheduled\b.{0,80}\bRe-?Scheduled\b",
+        hit_text,
+        re.IGNORECASE | re.DOTALL,
+    )
+    if table_hdr and not revised:
+        tail = hit_text[table_hdr.end():]
+        date_pair_re = re.compile(
+            r"(\d{1,2}[./-]\d{1,2}[./-]\d{4})\s+(?:[^\n]{0,30}\s+)?(\d{1,2}[./-]\d{1,2}[./-]\d{4})"
+        )
+        for pm in date_pair_re.finditer(tail):
+            old_iso = _normalize_iso_date(pm.group(1))
+            new_iso = _normalize_iso_date(pm.group(2))
+            if old_iso and old_iso not in publication and old_iso not in deadlines:
+                original.add(old_iso)
+            if new_iso and new_iso not in publication and new_iso not in deadlines:
+                all_revised.add(new_iso)
+                revised.add(new_iso)
+
     return {
         "revised_exam_dates": revised,
         "all_revised_exam_dates": all_revised,
@@ -940,7 +978,11 @@ def _is_ambiguous_or_incomplete_hit(aligned_clauses: List[str], hit_dates: Dict[
     return any(_AMBIGUOUS_CLAUSE_RE.search(c) for c in aligned_clauses)
 
 
-def _specialized_stream_mismatch(claim_exam: Any, aligned_clauses: List[str]) -> bool:
+def _specialized_stream_mismatch(
+    claim_exam: Any,
+    aligned_clauses: List[str],
+    allow_matching_circular_mode: bool = False,
+) -> bool:
     """Reject specialized degree/mode hits (e.g. B.Arch, MBA, revaluation) when claim is generic."""
     if not claim_exam or not aligned_clauses:
         return False
@@ -967,7 +1009,15 @@ def _specialized_stream_mismatch(claim_exam: Any, aligned_clauses: List[str]) ->
 
     if not c_degrees and not saw_clause_without_spec_degree:
         return True
-    if not c_modes and not saw_clause_without_spec_mode:
+    has_non_timetable_mode = any(
+        _extract_exam_profile(c)[2] & {"revaluation", "practical", "internal"}
+        for c in pool
+    )
+    if (
+        not c_modes
+        and not saw_clause_without_spec_mode
+        and not (allow_matching_circular_mode and bool(c_degrees) and not has_non_timetable_mode)
+    ):
         return True
     return False
 
@@ -975,7 +1025,14 @@ def _specialized_stream_mismatch(claim_exam: Any, aligned_clauses: List[str]) ->
 def _has_internal_conflict(aligned_clauses: List[str], hit_dates: Dict[str, Any]) -> bool:
     """Return True when aligned clauses for the same exam contain conflicting dates or outcomes."""
     if len(hit_dates["revised_exam_dates"]) > 1:
-        return True
+        # Multi-row schedule tables (e.g. subject 1 -> date A, subject 2 -> date B)
+        # list one revised date per original date without contradicting each other.
+        is_multi_row_table = (
+            len(aligned_clauses) >= 2
+            and len(hit_dates["original_exam_dates"]) >= len(hit_dates["revised_exam_dates"])
+        )
+        if not is_multi_row_table:
+            return True
     firm = [
         c for c in aligned_clauses
         if not (_AMBIGUOUS_CLAUSE_RE.search(c) and not _REVISED_EXAM_DATE_RE.search(c))
@@ -1136,6 +1193,19 @@ def _hit_contradicts_claim(claim: Dict[str, Any], hit: Dict[str, Any]) -> Option
     return None
 
 
+_GENERIC_ONLY_EVENTS = {
+    "notice",
+    "circular",
+    "notification",
+    "announcement",
+    "order",
+    "application",
+    "applications",
+    "student",
+    "students",
+}
+
+
 def _has_sufficient_aligned_claim(claim: Dict[str, Any], hits: List[Dict[str, Any]]) -> bool:
     """Reject claims with conflicting issuer/exam or missing core verification fields."""
     has_actionable = any(
@@ -1143,6 +1213,24 @@ def _has_sufficient_aligned_claim(claim: Dict[str, Any], hits: List[Dict[str, An
         for k in ("event", "new_date", "notice_date")
     )
     if not has_actionable:
+        return False
+    has_anchor = any(
+        claim.get(k) is not None and str(claim.get(k)).strip() != ""
+        for k in ("circular_no", "new_date", "notice_date", "exam")
+    )
+    if not has_anchor:
+        return False
+
+    claim_circ = str(claim.get("circular_no") or "").strip() or None
+    claim_new_date = _normalize_iso_date(claim.get("new_date"))
+    claim_notice_date = _normalize_iso_date(claim.get("notice_date"))
+    claim_event_low = str(claim.get("event") or "").strip().lower()
+    if (
+        claim_circ is None
+        and claim_new_date is None
+        and claim_notice_date is None
+        and claim_event_low in _GENERIC_ONLY_EVENTS
+    ):
         return False
 
     claim_issuer = claim.get("issuer")
@@ -1181,8 +1269,29 @@ def _strip_benign_qualifications(text: str) -> str:
     return _HISTORICAL_SUPERSEDED_RE.sub(" ", cleaned)
 
 
+_GENERIC_EVENT_WORDS = frozenset({
+    "application", "applications", "notice", "circular", "notification",
+    "order", "announcement", "instruction", "instructions", "portal",
+    "information", "details", "acquisition", "obtain", "obtaining", "obtained",
+    "student", "students", "semester", "sem",
+    "exam", "exams", "examination", "examinations", "for", "the", "and",
+    "of", "in", "to", "on", "regarding", "reg", "with", "through", "from", "by",
+})
+
+
+def _claim_subject_tokens(claim_event: str) -> List[str]:
+    """Return significant non-generic tokens from a claim event string."""
+    return [
+        tok for tok in re.findall(r"[a-z0-9]{3,}", claim_event)
+        if tok not in _GENERIC_EVENT_WORDS
+    ]
+
+
 def _is_support_grounded(
-    claim: Dict[str, Any], matched_hit: Dict[str, Any], clause_str: Optional[str] = None
+    claim: Dict[str, Any],
+    matched_hit: Dict[str, Any],
+    clause_str: Optional[str] = None,
+    same_page_hits: Optional[List[Dict[str, Any]]] = None,
 ) -> bool:
     """Ensure LLM 'supports' is never accepted when evidence is unrelated, ambiguous, or missing dates."""
     hit_text = str(matched_hit.get("text") or "")
@@ -1203,7 +1312,11 @@ def _is_support_grounded(
     aligned_clauses = _aligned_clauses(claim, hit_text)
     if not aligned_clauses:
         return False
-    if _specialized_stream_mismatch(claim.get("exam"), aligned_clauses):
+    if _specialized_stream_mismatch(
+        claim.get("exam"),
+        aligned_clauses,
+        allow_matching_circular_mode=bool(claim_circ and _circular_matches(claim_circ, matched_hit)),
+    ):
         return False
     if _has_internal_conflict(aligned_clauses, hit_dates):
         return False
@@ -1213,7 +1326,11 @@ def _is_support_grounded(
         for sub_clause in _split_clauses(clause_str):
             if _OTHER_EXAMS_CLAUSE_RE.search(sub_clause) or _exams_conflict(claim.get("exam"), sub_clause):
                 return False
-            if claim.get("exam") and _specialized_stream_mismatch(claim.get("exam"), [sub_clause]):
+            if claim.get("exam") and _specialized_stream_mismatch(
+                claim.get("exam"),
+                [sub_clause],
+                allow_matching_circular_mode=bool(claim_circ and _circular_matches(claim_circ, matched_hit)),
+            ):
                 return False
 
     _compacted, omitted_important = _compact_hit_text_with_meta(hit_text, claim)
@@ -1233,6 +1350,10 @@ def _is_support_grounded(
         return False
 
     claim_event = str(claim.get("event") or "").strip().lower() or None
+    if claim_event and re.match(r"^(?:possible|potential|tentative)\s+", claim_event):
+        return False
+    if claim_event is None and claim_new_date is None and claim_notice_date is None and not claim.get("exam"):
+        return False
     if _is_ambiguous_or_incomplete_hit(aligned_clauses, hit_dates):
         return False
 
@@ -1249,8 +1370,47 @@ def _is_support_grounded(
                 compatible.add("timetable")
         elif "timetable" in claim_events:
             compatible |= {"timetable", "postponement", "reschedule"}
-        if compatible.isdisjoint(hit_events):
+        canonical_events = {
+            "postponement", "reschedule", "cancellation",
+            "timetable", "auto-promotion", "revaluation",
+        }
+        is_freeform_admin = bool(claim_events) and not (claim_events & canonical_events)
+        ev_low = (aligned_text or hit_text).lower()
+        freeform_tokens = [
+            tok for tok in re.findall(r"[a-z0-9]{3,}", claim_event or "")
+            if tok not in {"for", "the", "and", "with", "through", "from", "regarding"}
+        ]
+        has_freeform_overlap = bool(freeform_tokens) and any(tok in ev_low for tok in freeform_tokens)
+        if compatible.isdisjoint(hit_events) and not (
+            is_freeform_admin
+            and claim_circ
+            and _circular_matches(claim_circ, matched_hit)
+            and has_freeform_overlap
+        ):
             return False
+
+    # Require specific subject-token overlap when claim event is non-schedule/administrative
+    # (e.g. "tuition fee refund application" must not match "revaluation application").
+    if claim_event and claim_event not in {"postponement", "reschedule", "cancellation", "timetable"}:
+        subj_tokens = _claim_subject_tokens(claim_event)
+        ev_text_low = (aligned_text or hit_text).lower()
+        if same_page_hits and claim_circ and _circular_matches(claim_circ, matched_hit):
+            same_page_extra = " ".join(
+                str(h.get("text") or "")
+                for h in same_page_hits
+                if h is not matched_hit
+                and h.get("file") == matched_hit.get("file")
+                and h.get("page") == matched_hit.get("page")
+            ).lower()
+            if same_page_extra:
+                ev_text_low = f"{ev_text_low} {same_page_extra}"
+        if not subj_tokens and claim_circ is None and claim_new_date is None:
+            return False
+        if subj_tokens:
+            matched_subj = sum(1 for tok in subj_tokens if tok in ev_text_low)
+            needed = 1 if len(subj_tokens) == 1 else max(2, (len(subj_tokens) + 1) // 2)
+            if matched_subj < needed:
+                return False
 
     if claim_event in {"postponement", "reschedule"}:
         if claim_new_date is not None:
@@ -1328,19 +1488,47 @@ def _is_contradiction_grounded(
         return False
 
     claim_new_date = _normalize_iso_date(claim.get("new_date"))
+    has_semantic_conflict = bool(
+        _SEMANTIC_CONTRADICTION_CUE_RE.search(clause_str)
+        or any(_CONTINUATION_CUE_RE.search(c) for c in aligned_clauses)
+    )
     if claim_event in {"postponement", "reschedule"}:
         # Reject contradiction when hit confirms the claimed revised date without opposing cues.
-        has_semantic_conflict = bool(
-            _SEMANTIC_CONTRADICTION_CUE_RE.search(clause_str)
-            or any(_CONTINUATION_CUE_RE.search(c) for c in aligned_clauses)
-            or "cancellation" in _extract_hit_events(aligned_text)
+        has_postpone_conflict = has_semantic_conflict or (
+            "cancellation" in _extract_hit_events(aligned_text)
         )
-        if claim_new_date and claim_new_date in hit_dates["revised_exam_dates"] and not has_semantic_conflict:
+        if claim_new_date and claim_new_date in hit_dates["revised_exam_dates"] and not has_postpone_conflict:
             return False
-        if not hit_dates["revised_exam_dates"] and not has_semantic_conflict:
+        if not hit_dates["revised_exam_dates"] and not has_postpone_conflict:
             return False
-        return bool(hit_dates["revised_exam_dates"] or has_semantic_conflict)
+        return bool(hit_dates["revised_exam_dates"] or has_postpone_conflict)
 
+    # For other events, require explicit contradiction cues, opposing events,
+    # conflicting dates, or shared event/subject relevance with the claim.
+    if has_semantic_conflict:
+        return True
+    hit_events = _extract_hit_events(aligned_text)
+    if claim_event == "cancellation" and bool(hit_events & {"postponement", "reschedule"}):
+        return True
+    if claim_new_date is not None:
+        non_pub_dates = (
+            hit_dates["revised_exam_dates"]
+            | hit_dates["commencement_dates"]
+            | hit_dates["deadline_dates"]
+            | hit_dates["original_exam_dates"]
+            | (hit_dates["all_text_dates"] - hit_dates["publication_dates"])
+        )
+        if non_pub_dates and claim_new_date not in non_pub_dates:
+            return True
+    clause_low = clause_str.lower()
+    if claim_event:
+        subj_tokens = _claim_subject_tokens(claim_event)
+        if any(
+            tok in clause_low or (len(tok) >= 6 and tok[:5] in clause_low)
+            for tok in subj_tokens
+        ):
+            return True
+        return False
     return True
 
 
@@ -1421,7 +1609,11 @@ def _select_verify_hits(
             continue
 
         aligned_clauses = _aligned_clauses(claim, hit_text)
-        if claim_exam and _specialized_stream_mismatch(claim_exam, aligned_clauses):
+        if claim_exam and _specialized_stream_mismatch(
+            claim_exam,
+            aligned_clauses,
+            allow_matching_circular_mode=bool(claim_circ and _circular_matches(claim_circ, hit)),
+        ):
             scored.append((-50, idx, hit))
             continue
 
@@ -1506,6 +1698,30 @@ def _sibling_blocks_support(
     return False
 
 
+def _can_any_hit_ground(
+    claim: Dict[str, Any], selected_hits: List[Dict[str, Any]]
+) -> bool:
+    """Return True if at least one selected hit can pass support or contradiction grounding."""
+    claim_circ = str(claim.get("circular_no") or "").strip() or None
+    claim_event = str(claim.get("event") or "").strip().lower() or None
+    for hit in selected_hits:
+        if _is_support_grounded(claim, hit, same_page_hits=selected_hits):
+            return True
+        hit_text = str(hit.get("text") or "")
+        for clause in _aligned_clauses(claim, hit_text) or ([hit_text] if hit_text.strip() else []):
+            if _is_contradiction_grounded(claim, hit, clause):
+                return True
+        if (
+            claim_circ
+            and claim_event in {"postponement", "reschedule", "cancellation", "timetable"}
+            and _circular_matches(claim_circ, hit)
+            and not _extract_hit_events(hit_text)
+            and not _extract_hit_dates(hit, claim)["all_text_dates"]
+        ):
+            return True
+    return False
+
+
 def _validate_llm_verdict(
     verdict: str,
     claim: Dict[str, Any],
@@ -1518,7 +1734,7 @@ def _validate_llm_verdict(
         det_contradiction = _hit_contradicts_claim(claim, matched_hit)
         if det_contradiction is not None:
             return det_contradiction
-        if not _is_support_grounded(claim, matched_hit, clause_str):
+        if not _is_support_grounded(claim, matched_hit, clause_str, same_page_hits=all_hits):
             return _not_found_result()
         if all_hits and _sibling_blocks_support(claim, matched_hit, all_hits):
             return _not_found_result()
@@ -1554,6 +1770,7 @@ def verify(claim: Dict[str, Any], hits: List[Dict[str, Any]]) -> Dict[str, Any]:
     selected_hits: List[Dict[str, Any]] = []
     try:
         if not all_hits or not _has_claim_content(claim):
+            logger.info("[P3 VERIFY] reason=empty_or_insufficient_claim")
             return _not_found_result()
 
         # Negated/denial claims must never produce "supports" / false VERIFIED.
@@ -1562,6 +1779,7 @@ def verify(claim: Dict[str, Any], hits: List[Dict[str, Any]]) -> Dict[str, Any]:
 
         # Inspect all P2-returned hits deterministically so rank>=3 corrigenda are not missed.
         if not _has_sufficient_aligned_claim(claim, all_hits):
+            logger.info("[P3 VERIFY] reason=empty_or_insufficient_claim")
             return _not_found_result()
 
         for hit in all_hits:
@@ -1571,6 +1789,9 @@ def verify(claim: Dict[str, Any], hits: List[Dict[str, Any]]) -> Dict[str, Any]:
 
         selected_hits = _select_verify_hits(claim, all_hits, MAX_VERIFY_HITS)
         if not selected_hits or not _has_sufficient_aligned_claim(claim, selected_hits):
+            return _not_found_result()
+        if not _can_any_hit_ground(claim, selected_hits):
+            logger.info("[P3 VERIFY] reason=no_groundable_hit (skipped LLM call)")
             return _not_found_result()
 
         compact_claim = {

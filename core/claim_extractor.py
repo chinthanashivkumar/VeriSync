@@ -72,7 +72,7 @@ Rules:
 - "circular_no": verbatim ID. "exam": semester/course only, never ID/date.
 - "new_date": revised exam/effective YYYY-MM-DD.
 - "notice_date": explicit issue date ONLY ("Notice dated","Dated:") YYYY-MM-DD.
-- "event": e.g. "postponement","cancellation","timetable","application".
+- "event": specific event/subject phrase (e.g. "postponement","cancellation","tuition fee refund application","revaluation application"), never collapse a specific subject to bare "application".
 - "issuer": explicitly named university/authority."""
 
 _DATE_FORMATS = (
@@ -211,10 +211,10 @@ _OLD_DATE_RE = re.compile(
 _EVENT_KEYWORDS = (
     (re.compile(r"\bpostpon(?:ed|ement|ing)\b", re.IGNORECASE), "postponement"),
     (re.compile(r"\bcancell?(?:ed|ation|ing)\b", re.IGNORECASE), "cancellation"),
-    (re.compile(r"\breschedul(?:ed|e|ing)\b", re.IGNORECASE), "reschedule"),
-    (re.compile(r"\bauto[\s-]*promot(?:ed|ion)\b", re.IGNORECASE), "auto-promotion"),
+    (re.compile(r"\bre[\s-]*schedul(?:ed|e|ing)\b", re.IGNORECASE), "reschedule"),
+    (re.compile(r"\bauto(?:matic)?[\s-]*promot(?:ed|ion)\b", re.IGNORECASE), "auto-promotion"),
     (re.compile(r"\brevaluation\b", re.IGNORECASE), "revaluation"),
-    (re.compile(r"\btimetable\b|\btime\s+table\b", re.IGNORECASE), "timetable"),
+    (re.compile(r"\b(?:draft\s*)?time\s*table\b", re.IGNORECASE), "timetable"),
     (re.compile(r"\bapplication(?:\s+forms?)?\b", re.IGNORECASE), "application"),
 )
 
@@ -251,9 +251,29 @@ _NO_DECISION_LABEL_RE = re.compile(
 
 _AMBIGUOUS_HEDGE_CLAIM_RE = re.compile(
     r"\b(?:may|might|could)\s+(?:also\s+)?be\s+(?:postpon(?:ed|ing)|cancell?(?:ed|ing)|reschedul(?:ed|ing))\b"
-    r"|\b(?:dates?|schedule)\s+(?:(?:is|are)\s+)?(?:not\s+(?:yet\s+)?|un)confirmed\b",
+    r"|\b(?:dates?|schedule)\s+(?:(?:is|are)\s+)?(?:not\s+(?:yet\s+)?|un)confirmed\b"
+    r"|\b(?:possib(?:le|ly)|potential(?:ly)?)\s+(?:postpon(?:ed|ement|ing)|cancell?(?:ed|ation|ing)|reschedul(?:ed|e|ing)|changes?|revisions?|timetable|time\s+table)\b"
+    r"|\bpropos(?:ed|al)\s+(?:postpon(?:ed|ement|ing)|cancell?(?:ed|ation|ing)|reschedul(?:ed|e|ing)|timetable|time\s+table|changes?|revisions?|dates?|schedule)\b"
+    r"|\b(?:tentative)\s+(?:postpon(?:ed|ement|ing)|cancell?(?:ed|ation|ing)|reschedul(?:ed|e|ing)|timetable|time\s+table)\b",
     re.IGNORECASE,
 )
+
+_GENERIC_REGARDING_WORDS = {
+    "notice", "notices", "circular", "circulars", "information", "info",
+    "update", "updates", "detail", "details", "announcement", "announcements",
+    "notification", "notifications", "order", "orders", "letter", "message",
+    "regarding", "reg", "the", "for", "and", "with", "from", "about", "all",
+    "student", "students",
+}
+
+def _is_meaningful_subject_phrase(phrase: Optional[str]) -> bool:
+    if not phrase:
+        return False
+    tokens = re.findall(r"[a-z0-9]{3,}", phrase.lower())
+    return any(
+        tok not in _GENERIC_REGARDING_WORDS and any(ch.isalpha() for ch in tok)
+        for tok in tokens
+    )
 
 _AFFIRMATIVE_POSTPONE_RE = re.compile(
     r"(?<!\bnot\s)(?<!\bnever\s)(?<!\bno\s)\b(?:postpon(?:ed|ement)|reschedul(?:ed|ing)|"
@@ -477,9 +497,11 @@ def _extract_circular_no(message: str) -> Optional[str]:
     """Deterministically extract a circular identifier preserving slashes and brackets."""
     vtu_match = _VTU_CIRCULAR_RE.search(message)
     if vtu_match:
-        return _strip_circular_punctuation(
+        cand = _strip_circular_punctuation(
             re.sub(r"\s*/\s*", "/", vtu_match.group(0))
         )
+        if cand and "*" not in cand:
+            return cand
 
     labeled_match = _LABELED_CIRCULAR_RE.search(message)
     if labeled_match:
@@ -487,6 +509,7 @@ def _extract_circular_no(message: str) -> Optional[str]:
         candidate = _strip_circular_punctuation(raw_cand)
         if (
             candidate
+            and "*" not in candidate
             and any(ch.isdigit() for ch in candidate)
             and _normalize_iso_date(candidate) is None
             and not _ORDINAL_SEM_PAIR_RE.match(candidate)
@@ -563,6 +586,19 @@ def _extract_claim_deterministic(message: str) -> tuple[ExtractedClaim, str]:
             claim["event"] = label
             break
 
+    if (
+        claim["event"] is None
+        and circular_no is not None
+        and not _has_negation_or_denial(message)
+        and not _AMBIGUOUS_HEDGE_CLAIM_RE.search(message)
+        and not _PENDING_APPROVAL_RE.search(message)
+    ):
+        reg_m = re.search(r"\bregarding\s+([^.\n;!?]{4,90})", message, re.IGNORECASE)
+        if reg_m:
+            cand_subj = _clean_text(reg_m.group(1))
+            if _is_meaningful_subject_phrase(cand_subj):
+                claim["event"] = cand_subj
+
     if claim["event"] in {"postponement", "cancellation", "reschedule"}:
         new_match = _REVISED_EXAM_DATE_RE.search(message)
         if not new_match and not _DEADLINE_DATE_RE.search(message):
@@ -578,16 +614,33 @@ def _extract_claim_deterministic(message: str) -> tuple[ExtractedClaim, str]:
     if new_match:
         claim["new_date"] = _normalize_iso_date(new_match.group(1))
 
-    if _ISSUER_RE.search(message):
+    masked = _mask_non_exam_tokens(message, circular_no)
+
+    uni_m = re.search(
+        r"\b([A-Z][A-Za-z]+(?:\s+[A-Z][A-Za-z]+){0,2}\s+University)\b",
+        masked,
+    )
+    cand_uni = uni_m.group(1).strip() if uni_m else None
+    if cand_uni and cand_uni.lower() not in {
+        "the university",
+        "state university",
+        "our university",
+        "this university",
+        "visvesvaraya technological university",
+    }:
+        claim["issuer"] = cand_uni
+    elif _ISSUER_RE.search(message):
         claim["issuer"] = "VTU"
 
-    masked = _mask_non_exam_tokens(message, circular_no)
     for pattern in _EXAM_PATTERNS:
         m = pattern.search(masked)
         if m:
             candidate = re.sub(r"\s+", " ", m.group(1)).strip()
             sanitized = _sanitize_exam(candidate, circular_no)
             if sanitized is not None:
+                scheme_m = re.search(r"\b(20\d{2}\s+scheme)\b", masked, re.IGNORECASE)
+                if scheme_m and scheme_m.group(1).lower() not in sanitized.lower():
+                    sanitized = f"{sanitized} {scheme_m.group(1)}"
                 claim["exam"] = sanitized
                 break
 
@@ -608,17 +661,21 @@ def _has_unaccounted_dates(message: str, det_claim: ExtractedClaim) -> bool:
     return bool(_extract_dates_in_message(message) - accounted_dates)
 
 
+_PENDING_APPROVAL_RE = re.compile(
+    r"\b(?:pending(?:\s+\w+){0,3}\s+(?:approval|ratification|confirmation)|"
+    r"awaiting(?:\s+\w+){0,3}\s+(?:approval|ratification|confirmation)|"
+    r"subject\s+to(?:\s+\w+){0,2}\s+approval)\b",
+    re.IGNORECASE,
+)
+
+
 def _is_deterministic_sufficient(
     message: str, masked: str, det_claim: ExtractedClaim
 ) -> bool:
     """Return True when deterministic extraction covers all explicit claim signals."""
     if _has_negation_or_denial(message) or _AMBIGUOUS_HEDGE_CLAIM_RE.search(message):
         return False
-    if re.search(
-        r"\b(?:pending\s+(?:approval|ratification|confirmation)|awaiting\s+(?:approval|ratification|confirmation)|subject\s+to\s+approval)\b",
-        message,
-        re.IGNORECASE,
-    ):
+    if _PENDING_APPROVAL_RE.search(message):
         return False
 
     if not det_claim["event"] and not (det_claim["circular_no"] and det_claim["notice_date"]):
@@ -712,22 +769,61 @@ def extract_claim(message: str) -> ExtractedClaim:
         claim = _empty_claim()
         claim["is_negated"] = bool(is_negated)
 
-        is_hedged = bool(_AMBIGUOUS_HEDGE_CLAIM_RE.search(message))
+        is_hedged = bool(
+            _AMBIGUOUS_HEDGE_CLAIM_RE.search(message) or _PENDING_APPROVAL_RE.search(message)
+        )
         llm_event = _clean_text(raw_result.get("event"))
+        if llm_event and llm_event.lower() == "rescheduling":
+            llm_event = "reschedule"
+        if llm_event and not _is_meaningful_subject_phrase(llm_event):
+            llm_event = None
+        if (
+            llm_event
+            and llm_event.lower() in {"cancellation", "auto-promotion"}
+            and det_claim["event"] != llm_event.lower()
+        ):
+            llm_event = None
         if is_negated:
             if llm_event and llm_event.lower() not in _POSITIVE_EVENTS:
                 claim["event"] = llm_event
         elif is_hedged:
-            claim["event"] = llm_event
+            qual_m = re.search(
+                r"\b(possib(?:le|ly)|potential(?:ly)?|propos(?:ed|al)|tentative)\b",
+                message,
+                re.IGNORECASE,
+            )
+            if llm_event and llm_event.lower() in {"postponement", "cancellation", "reschedule", "timetable"} and qual_m:
+                qual_word = qual_m.group(1).lower()
+                if qual_word.startswith("propos"):
+                    claim["event"] = f"proposed {llm_event.lower()}"
+                elif qual_word.startswith("possib"):
+                    claim["event"] = f"possible {llm_event.lower()}"
+                elif qual_word.startswith("potential"):
+                    claim["event"] = f"potential {llm_event.lower()}"
+                else:
+                    claim["event"] = f"tentative {llm_event.lower()}"
+            else:
+                claim["event"] = llm_event
         else:
             claim["event"] = llm_event or det_claim["event"]
+            if claim["event"] is None and not is_negated and not is_hedged:
+                reg_m = re.search(r"\bregarding\s+([^.\n;!?]{4,90})", message, re.IGNORECASE)
+                if reg_m:
+                    cand_subj = _clean_text(reg_m.group(1))
+                    if _is_meaningful_subject_phrase(cand_subj):
+                        claim["event"] = cand_subj
 
         claim["issuer"] = _clean_text(raw_result.get("issuer")) or det_claim["issuer"]
 
         circular_no = _clean_text(raw_result.get("circular_no"))
-        if det_claim["circular_no"] is not None:
+        if det_claim["circular_no"] is not None and "*" not in det_claim["circular_no"]:
             claim["circular_no"] = det_claim["circular_no"]
-        elif circular_no and _is_present_in_message(circular_no, message):
+        elif (
+            circular_no
+            and "*" not in circular_no
+            and _normalize_iso_date(circular_no) is None
+            and _is_present_in_message(circular_no, message)
+        ):
             claim["circular_no"] = circular_no
 
         claim["exam"] = (
