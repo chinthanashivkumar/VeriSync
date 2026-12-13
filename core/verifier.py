@@ -1102,6 +1102,13 @@ def _has_internal_conflict(aligned_clauses: List[str], hit_dates: Dict[str, Any]
     return False
 
 
+_REFERENCE_CANCELLATION_NOTE_RE = re.compile(
+    r"\b(?:vide\s+Ref(?:erence)?\s*(?:No\.?)?|Ref(?:erence)?\s*(?:No\.?)?\s*\d+)\b"
+    r"[^.\n]{0,80}\b(?:stands?\s+)?cancell?(?:ed|ation)\b",
+    re.IGNORECASE,
+)
+
+
 def _hit_contradicts_claim(claim: Dict[str, Any], hit: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     """Return a grounded 'contradicts' payload when explicit aligned hit facts conflict."""
     hit_text = str(hit.get("text") or "")
@@ -1128,11 +1135,12 @@ def _hit_contradicts_claim(claim: Dict[str, Any], hit: Dict[str, Any]) -> Option
     if not _has_aligned_contradiction_scope(claim, hit, hit_dates):
         return None
 
-    # Ignore clauses that are ambiguous or non-schedule continuation statements ("timings remain unchanged").
+    # Ignore clauses that are ambiguous, non-schedule continuation statements, or reference-cancellation notes.
     firm_clauses = [
         c for c in aligned_clauses
         if not (_AMBIGUOUS_CLAUSE_RE.search(c) and not _REVISED_EXAM_DATE_RE.search(c))
         and not _NON_SCHEDULE_UNCHANGED_RE.search(c)
+        and not _REFERENCE_CANCELLATION_NOTE_RE.search(c)
     ]
     firm_text = " ".join(firm_clauses)
     firm_events = _extract_hit_events(_strip_benign_qualifications(firm_text))
@@ -1156,6 +1164,28 @@ def _hit_contradicts_claim(claim: Dict[str, Any], hit: Dict[str, Any]) -> Option
                     "page": hit.get("page"),
                     "clause": clause,
                 }
+        non_pub_dates = hit_dates["all_text_dates"] - hit_dates["publication_dates"]
+        if same_circ and "timetable" in firm_events and non_pub_dates and claim_new_date not in non_pub_dates:
+            for target_iso in sorted(non_pub_dates):
+                clause = _find_best_clause(
+                    aligned_text or hit_text,
+                    target_iso,
+                    strict_target=True,
+                    claim_exam=claim_exam,
+                )
+                if (
+                    clause
+                    and not _extract_explicit_issue_dates(clause)
+                    and not re.search(r"\bCIRCULAR\s+Sub\s*:", clause, re.IGNORECASE)
+                    and not re.match(r"^\d+\s*\)\s*VTU/", clause, re.IGNORECASE)
+                ):
+                    return {
+                        "result": "contradicts",
+                        "circular_no": hit.get("circular_no"),
+                        "file": hit.get("file"),
+                        "page": hit.get("page"),
+                        "clause": clause,
+                    }
         if claim_new_date in hit_old and (firm_events & {"postponement", "cancellation", "reschedule"}):
             target_iso = next(iter(sorted(hit_revised))) if hit_revised else claim_new_date
             clause = _find_best_clause(
@@ -1724,14 +1754,18 @@ def _is_contradiction_grounded(
         return False
 
     claim_new_date = _normalize_iso_date(claim.get("new_date"))
-    has_semantic_conflict = bool(
+    is_ref_cancel_note = bool(_REFERENCE_CANCELLATION_NOTE_RE.search(clause_str))
+    has_semantic_conflict = (not is_ref_cancel_note) and bool(
         _SEMANTIC_CONTRADICTION_CUE_RE.search(clause_str)
         or any(_CONTINUATION_CUE_RE.search(c) for c in aligned_clauses)
     )
     if claim_event in {"postponement", "reschedule"}:
         # Reject contradiction when hit confirms the claimed revised date without opposing cues.
+        non_ref_aligned = " ".join(
+            c for c in aligned_clauses if not _REFERENCE_CANCELLATION_NOTE_RE.search(c)
+        )
         has_postpone_conflict = has_semantic_conflict or (
-            "cancellation" in _extract_hit_events(aligned_text)
+            "cancellation" in _extract_hit_events(non_ref_aligned)
         )
         if claim_new_date and claim_new_date in hit_dates["revised_exam_dates"] and not has_postpone_conflict:
             return False
@@ -1987,6 +2021,28 @@ def _validate_llm_verdict(
     return _not_found_result()
 
 
+def _log_selected_evidence(
+    outcome: str,
+    res: Dict[str, Any],
+    reason: str,
+) -> None:
+    """Log concise provenance diagnostics for a selected evidence verdict."""
+    clause = res.get("clause")
+    source_type = (
+        "verified_circular_metadata"
+        if (isinstance(clause, str) and "metadata" in clause.lower()) or "metadata" in reason
+        else "explicit_page_text"
+    )
+    logger.info(
+        "[P3 VERIFY] outcome=%s file=%s page=%s source=%s reason=%s",
+        outcome,
+        res.get("file"),
+        res.get("page"),
+        source_type,
+        reason,
+    )
+
+
 def verify(claim: Dict[str, Any], hits: List[Dict[str, Any]]) -> Dict[str, Any]:
     """
     Verify an extracted claim against retrieved circular hits.
@@ -2014,6 +2070,7 @@ def verify(claim: Dict[str, Any], hits: List[Dict[str, Any]]) -> Dict[str, Any]:
 
         # Negated/denial claims must never produce "supports" / false VERIFIED.
         if isinstance(claim, dict) and bool(claim.get("is_negated")):
+            logger.info("[P3 VERIFY] outcome=not_found reason=negated_claim")
             return _not_found_result()
 
         # Inspect all P2-returned hits deterministically so rank>=3 corrigenda are not missed.
@@ -2021,13 +2078,23 @@ def verify(claim: Dict[str, Any], hits: List[Dict[str, Any]]) -> Dict[str, Any]:
             logger.info("[P3 VERIFY] reason=empty_or_insufficient_claim")
             return _not_found_result()
 
+        fallback_contradiction: Optional[Dict[str, Any]] = None
         for hit in all_hits:
             det_contradiction = _hit_contradicts_claim(claim, hit)
             if det_contradiction is not None:
+                if claim.get("notice_date") and not _extract_explicit_issue_dates(str(hit.get("text") or "")):
+                    if fallback_contradiction is None:
+                        fallback_contradiction = det_contradiction
+                    continue
+                _log_selected_evidence("contradicts", det_contradiction, "deterministic_contradiction")
                 return det_contradiction
+        if fallback_contradiction is not None:
+            _log_selected_evidence("contradicts", fallback_contradiction, "deterministic_contradiction_metadata")
+            return fallback_contradiction
 
         selected_hits = _select_verify_hits(claim, all_hits, MAX_VERIFY_HITS)
         if not selected_hits or not _has_sufficient_aligned_claim(claim, selected_hits):
+            logger.info("[P3 VERIFY] outcome=not_found reason=insufficient_grounding")
             return _not_found_result()
         groundable_hits = [
             h for h in selected_hits
@@ -2087,12 +2154,14 @@ def verify(claim: Dict[str, Any], hits: List[Dict[str, Any]]) -> Dict[str, Any]:
             str(verdict_raw).strip().lower() if isinstance(verdict_raw, str) else "not_found"
         )
         if verdict not in VALID_RESULTS or verdict == "not_found":
+            logger.info("[P3 VERIFY] outcome=not_found reason=ambiguous_or_unsupported")
             return _not_found_result()
 
         raw_clause = raw_result.get("clause")
         clause_str = raw_clause.strip() if isinstance(raw_clause, str) and raw_clause.strip() else None
         matched_hit = _resolve_hit(selected_hits, raw_result.get("hit_index"), clause_str)
         if matched_hit is None:
+            logger.info("[P3 VERIFY] outcome=not_found reason=ambiguous_or_unsupported")
             return _not_found_result()
         if clause_str is None:
             clause_str = _find_best_clause(
@@ -2103,16 +2172,19 @@ def verify(claim: Dict[str, Any], hits: List[Dict[str, Any]]) -> Dict[str, Any]:
 
         gated = _validate_llm_verdict(verdict, claim, matched_hit, clause_str, all_hits=all_hits)
         if gated is not None:
+            logger.info("[P3 VERIFY] outcome=not_found reason=insufficient_grounding")
             return gated
 
         grounded_clause = _ground_clause(clause_str, matched_hit.get("text"))
-        return {
+        final_res = {
             "result": verdict,
             "circular_no": matched_hit.get("circular_no"),
             "file": matched_hit.get("file"),
             "page": matched_hit.get("page"),
             "clause": grounded_clause,
         }
+        _log_selected_evidence(verdict, final_res, "llm_grounded_verdict")
+        return final_res
     finally:
         elapsed = time.perf_counter() - start
         logger.info("[P3 PERFORMANCE] verify: %.2f seconds (hits=%d)", elapsed, len(selected_hits))
