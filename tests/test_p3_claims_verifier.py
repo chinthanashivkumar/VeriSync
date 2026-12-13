@@ -7466,3 +7466,232 @@ def test_p3_4837_prompt_compaction_preserves_evidence_and_rejects_false_claims(m
         "VTU circular VTU/BGM/Aca/SA/Cirs/2023-24/4837 dated 12-12-2023 regarding tuition fee refund."
     )
     assert verifier.verify(fake_claim, [hit_4837])["result"] == "not_found"
+
+
+def test_p3_870_reference_cancellation_note_not_treated_as_contradiction(monkeypatch):
+    """Reference-cancellation note on 870 page 1 must not contradict a 15.12.2026 postponement claim."""
+    hit_870_p1 = {
+        "file": "2026-08_timetable_02.pdf",
+        "page": 1,
+        "circular_no": "VTU/Exam/QPDS/CW(1)/2026-2027/870",
+        "date": "2026-08-22",
+        "text": (
+            "VTU/Exam/QPDS/CW(1)/2026-2027/870 Date: 22 AUG 2026 "
+            "Note:The Draft Time Tables published vide Reference No.2 and 3 stands cancelled."
+        ),
+    }
+    claim = claim_extractor.extract_claim(
+        "VTU circular VTU/Exam/QPDS/CW(1)/2026-2027/870 originally scheduled for 22.08.2026 are postponed to 15.12.2026."
+    )
+    assert verifier._hit_contradicts_claim(claim, hit_870_p1) is None
+
+    monkeypatch.setattr(
+        verifier,
+        "chat_json",
+        lambda *a, **kw: {
+            "result": "contradicts",
+            "hit_index": 0,
+            "clause": "Note:The Draft Time Tables published vide Reference No.2 and 3 stands cancelled.",
+        },
+    )
+    res = verifier.verify(claim, [hit_870_p1])
+    assert res["result"] == "not_found"
+
+
+def test_p3_genuine_same_circular_cancellation_and_date_contradiction_still_work(monkeypatch):
+    """Genuine same-circular cancellation and genuine date contradictions must still return contradicts."""
+    claim = claim_extractor.extract_claim(
+        "VTU circular VTU/Exam/QPDS/CW(1)/2026-2027/870 originally scheduled for 22.08.2026 are postponed to 15.12.2026."
+    )
+    hit_genuine_cancel = {
+        "file": "2026-08_timetable_02.pdf",
+        "page": 1,
+        "circular_no": "VTU/Exam/QPDS/CW(1)/2026-2027/870",
+        "date": "2026-08-22",
+        "text": (
+            "VTU/Exam/QPDS/CW(1)/2026-2027/870 Date: 22 AUG 2026 "
+            "The postponement of examinations stands cancelled and exams will be held as scheduled."
+        ),
+    }
+    res_cancel = verifier.verify(claim, [hit_genuine_cancel])
+    assert res_cancel["result"] == "contradicts"
+
+    # Genuine date contradiction on revised date
+    hit_date_conflict = {
+        "file": "2026-08_timetable_02.pdf",
+        "page": 1,
+        "circular_no": "VTU/Exam/QPDS/CW(1)/2026-2027/870",
+        "date": "2026-08-22",
+        "text": (
+            "VTU/Exam/QPDS/CW(1)/2026-2027/870 Date: 22 AUG 2026 "
+            "Examinations originally scheduled on 22-08-2026 are rescheduled to 10-09-2026."
+        ),
+    }
+    res_date = verifier.verify(claim, [hit_date_conflict])
+    assert res_date["result"] == "contradicts"
+
+
+def test_p3_870_postponement_to_15_12_2026_contradicted_by_page4_timetable():
+    """Claimed 15.12.2026 postponement under Circular 870 must be contradicted by page-4 timetable dates, not page-1 header."""
+    hit_870_p1 = {
+        "file": "2026-08_timetable_02.pdf",
+        "page": 1,
+        "circular_no": "VTU/Exam/QPDS/CW(1)/2026-2027/870",
+        "date": "2026-08-22",
+        "text": (
+            "VTU/Exam/QPDS/CW(1)/2026-2027/870 "
+            "2 2 AUG 2026 CIRCULAR Sub:Revised Draft Time Table for Eligible Students- SUMMER/MAKEUP Examination, June/July 2026 -reg."
+        ),
+    }
+    hit_870_p4 = {
+        "file": "2026-08_timetable_02.pdf",
+        "page": 4,
+        "circular_no": "VTU/Exam/QPDS/CW(1)/2026-2027/870",
+        "date": "2026-08-22",
+        "text": (
+            "VTU/Exam/QPDS/CW(1)/2026-2027/870 Revised DraftTime Table for Eligible Students of "
+            "B.E./B.Tech., Summer / Makeup Examinations, June/July 2026 B.E.(2022 Scheme) III - Semester "
+            "16-09-2026,Wednesday BBOK407 17-09-2026,Thursday B**302 12-10-2026,Monday B**405"
+        ),
+    }
+    claim = claim_extractor.extract_claim(
+        "VTU circular VTU/Exam/QPDS/CW(1)/2026-2027/870 originally scheduled for 22.08.2026 are postponed to 15.12.2026."
+    )
+    res = verifier.verify(claim, [hit_870_p1, hit_870_p4])
+    assert res["result"] == "contradicts"
+    assert res["file"] == "2026-08_timetable_02.pdf"
+    assert res["page"] == 4
+    assert "16-09-2026" in (res["clause"] or "")
+
+
+def test_p3_870_wrong_issue_date_prefers_page1_issue_date_over_page4_timetable():
+    """Wrong Circular 870 issue date must cite page-1 explicit issue date, not page-4 timetable."""
+    hit_870_p4 = {
+        "file": "2026-08_timetable_02.pdf",
+        "page": 4,
+        "circular_no": "VTU/Exam/QPDS/CW(1)/2026-2027/870",
+        "date": "2026-08-22",
+        "text": (
+            "VTU/Exam/QPDS/CW(1)/2026-2027/870 Revised DraftTime Table for Eligible Students of "
+            "B.E./B.Tech., Summer / Makeup Examinations, June/July 2026 B.E.(2022 Scheme) III - Semester "
+            "16-09-2026,Wednesday BBOK407"
+        ),
+    }
+    hit_870_p1 = {
+        "file": "2026-08_timetable_02.pdf",
+        "page": 1,
+        "circular_no": "VTU/Exam/QPDS/CW(1)/2026-2027/870",
+        "date": "2026-08-22",
+        "text": (
+            "VTU/Exam/QPDS/CW(1)/2026-2027/870 Date: 2 2 AUG 2026 "
+            "CIRCULAR Sub:Revised Draft Time Table for Eligible Students- SUMMER/MAKEUP Examination, June/July 2026 -reg."
+        ),
+    }
+    claim = claim_extractor.extract_claim(
+        "VTU circular VTU/Exam/QPDS/CW(1)/2026-2027/870 dated 25-08-2026 regarding DraftTime Table of B.E./B.Tech. III-Semester examination."
+    )
+    res = verifier.verify(claim, [hit_870_p4, hit_870_p1])
+    assert res["result"] == "contradicts"
+    assert res["file"] == "2026-08_timetable_02.pdf"
+    assert res["page"] == 1
+    assert "2 2 AUG 2026" in (res["clause"] or "")
+
+
+def test_p3_870_unknown_metadata_provenance_returns_not_found(monkeypatch):
+    """When page 1 is absent and hit lacks verified circular_no provenance, return not_found."""
+    hit_unknown_prov = {
+        "file": "2026-08_timetable_02.pdf",
+        "page": 4,
+        "circular_no": None,
+        "date": "2026-08-22",
+        "text": (
+            "Revised DraftTime Table for Eligible Students of B.E./B.Tech., "
+            "Summer / Makeup Examinations, June/July 2026 B.E.(2022 Scheme) III - Semester "
+            "16-09-2026,Wednesday BBOK407"
+        ),
+    }
+    monkeypatch.setattr(
+        verifier,
+        "chat_json",
+        lambda *a, **kw: {"result": "not_found", "hit_index": None},
+    )
+    claim = claim_extractor.extract_claim(
+        "VTU circular VTU/Exam/QPDS/CW(1)/2026-2027/870 dated 25-08-2026 regarding DraftTime Table of B.E./B.Tech. III-Semester examination."
+    )
+    res = verifier.verify(claim, [hit_unknown_prov])
+    assert res["result"] == "not_found"
+
+
+def test_diagnostic_logs_explicit_page_text_and_five_key_contract(caplog):
+    """Diagnostic logs record explicit_page_text provenance without altering the 5-key contract."""
+    import logging
+
+    claim = claim_extractor.extract_claim(
+        "VTU circular VTU/Exam/QPDS/CW(1)/2026-2027/870 dated 25-08-2026 regarding DraftTime Table of B.E./B.Tech. III-Semester examination."
+    )
+    hit_page1 = {
+        "file": "2026-08_timetable_02.pdf",
+        "page": 1,
+        "circular_no": "VTU/Exam/QPDS/CW(1)/2026-2027/870",
+        "date": "2026-08-22",
+        "text": "Date: 22-08-2026 CIRCULAR Sub: Revised Draft Time Table for B.E./B.Tech. III-Semester examination.",
+    }
+    with caplog.at_level(logging.INFO, logger="core.verifier"):
+        res = verifier.verify(claim, [hit_page1])
+
+    assert res["result"] == "contradicts"
+    assert set(res.keys()) == {"result", "circular_no", "file", "page", "clause"}
+    msgs = [r.getMessage() for r in caplog.records if "[P3 VERIFY]" in r.getMessage()]
+    assert any("outcome=contradicts" in m and "source=explicit_page_text" in m for m in msgs)
+    assert not any("Revised Draft Time Table" in m for m in msgs)
+
+
+def test_diagnostic_logs_verified_circular_metadata(caplog):
+    """Diagnostic logs record verified_circular_metadata when metadata provenance is established."""
+    import logging
+
+    claim = claim_extractor.extract_claim(
+        "VTU circular VTU/Exam/QPDS/CW(1)/2026-2027/870 dated 25-08-2026 regarding DraftTime Table of B.E./B.Tech. III-Semester examination."
+    )
+    hit_meta = {
+        "file": "2026-08_timetable_02.pdf",
+        "page": 4,
+        "circular_no": "VTU/Exam/QPDS/CW(1)/2026-2027/870",
+        "date": "2026-08-22",
+        "text": "B.E./B.Tech. III-Semester Draft Time Table.",
+    }
+    with caplog.at_level(logging.INFO, logger="core.verifier"):
+        res = verifier.verify(claim, [hit_meta])
+
+    assert res["result"] == "contradicts"
+    assert set(res.keys()) == {"result", "circular_no", "file", "page", "clause"}
+    msgs = [r.getMessage() for r in caplog.records if "[P3 VERIFY]" in r.getMessage()]
+    assert any("outcome=contradicts" in m and "source=verified_circular_metadata" in m for m in msgs)
+
+
+def test_diagnostic_logs_negated_and_unsupported(caplog, monkeypatch):
+    """Diagnostic logs record negated_claim and ambiguous_or_unsupported reasons."""
+    import logging
+
+    monkeypatch.setattr(
+        verifier,
+        "chat_json",
+        lambda *a, **kw: {"result": "not_found", "hit_index": None},
+    )
+    with caplog.at_level(logging.INFO, logger="core.verifier"):
+        res_neg = verifier.verify(
+            {"event": "postponement", "is_negated": True},
+            [{"file": "a.pdf", "page": 1, "text": "postponed"}],
+        )
+        res_unsup = verifier.verify(
+            {"event": "refund", "circular_no": "VTU/2026/999"},
+            [{"file": "a.pdf", "page": 1, "circular_no": "VTU/2026/111", "text": "unrelated notice"}],
+        )
+
+    assert res_neg["result"] == "not_found"
+    assert res_unsup["result"] == "not_found"
+    msgs = [r.getMessage() for r in caplog.records if "[P3 VERIFY]" in r.getMessage()]
+    assert any("reason=negated_claim" in m for m in msgs)
+    assert any("reason=ambiguous_or_unsupported" in m for m in msgs)
+
+
