@@ -8,8 +8,10 @@ Compare extracted claims against retrieved circular evidence clauses to verify c
 from __future__ import annotations
 
 from datetime import datetime
+import functools
 import json
 import logging
+from pathlib import Path
 import re
 import time
 from typing import Any, Dict, List, Optional, Tuple
@@ -33,12 +35,31 @@ VALID_RESULTS = {"supports", "contradicts", "not_found"}
 MAX_VERIFY_HITS = 2
 MAX_HIT_TEXT_CHARS = 450
 
-_SYSTEM_PROMPT = """Verify the VTU claim using ONLY "hits". Output one compact valid JSON object: {"result":"supports"|"contradicts"|"not_found","hit_index":int|null}
+_SYSTEM_PROMPT = """Verify VTU claim using ONLY "hits". Return one JSON object: {"result":"supports"|"contradicts"|"not_found","hit_index":int|null}
 Rules:
-- Strict RFC 8259 JSON, no prose. Never use outside knowledge.
-- "supports": a hit directly confirms event, exam, dates, and circular_no (if claimed).
-- "contradicts": a hit conflicts (different date, opposite status, conflicting circular).
-- "not_found": unrelated or insufficient."""
+- Strict JSON, no prose, no outside knowledge.
+- "supports": hit confirms event, exam, dates, and circular_no (if claimed).
+- "contradicts": hit conflicts (date, status, circular).
+- "not_found": unrelated/insufficient."""
+
+_VTU_LETTERHEAD_NOISE_RE = re.compile(
+    r"\(?State\s+U\w*\s+of\s+Gov\w+\s+of\s+Ka\w+[^)\n]{0,80}\)?\s*"
+    r"[^\n]{0,140}?(?:Belagavi|Bclagavi)[-\s]*[5S]90018[^\n]{0,140}?"
+    r"(?:Phone|Fax)\s*:\s*[0-9()\s\-]{5,25}",
+    re.IGNORECASE,
+)
+
+
+_LEADING_OCR_NOISE_RE = re.compile(
+    r"^.{0,140}?(?=(?:VISVESVARAYA\s+TECHNOLOGICAL\s+UNIVERSITY|Visvesvaraya\s+Technological\s+University)\b)",
+)
+
+
+def _clean_prompt_text(text: str) -> str:
+    """Strip repetitive VTU letterhead address/phone boilerplate from LLM prompt text only."""
+    cleaned = _LEADING_OCR_NOISE_RE.sub("", text)
+    cleaned = _VTU_LETTERHEAD_NOISE_RE.sub(" ", cleaned)
+    return re.sub(r"\s+", " ", cleaned).strip()
 
 
 def _not_found_result() -> Dict[str, Any]:
@@ -244,12 +265,25 @@ def _compact_hit_text_with_meta(
 
     specific_tokens, generic_tokens = _claim_search_tokens(claim)
     claim_exam = claim.get("exam") if isinstance(claim, dict) else None
+    claim_new_iso = _normalize_iso_date(claim.get("new_date")) if isinstance(claim, dict) else None
+    claim_notice_iso = _normalize_iso_date(claim.get("notice_date")) if isinstance(claim, dict) else None
     c_sems, c_degs, _c_modes = _extract_exam_profile(claim_exam) if claim_exam else (set(), set(), set())
     scored = []
     for idx, seg in enumerate(segments):
         seg_low = seg.lower()
         score = sum(3 for tok in specific_tokens if tok in seg_low)
         score += min(2, sum(1 for tok in generic_tokens if tok in seg_low))
+        seg_dates = {
+            iso
+            for m in _MESSAGE_DATE_RE.finditer(seg)
+            if (iso := _normalize_iso_date(m.group(0))) is not None
+        }
+        if claim_new_iso and claim_new_iso in seg_dates:
+            score += 8
+        elif claim_notice_iso and claim_notice_iso in seg_dates:
+            score += 5
+        elif seg_dates:
+            score += 3
         if c_sems or c_degs:
             s_sems, s_degs, _s_modes = _extract_exam_profile(seg)
             if c_degs and (c_degs & s_degs):
@@ -264,8 +298,10 @@ def _compact_hit_text_with_meta(
             score += 2
         scored.append((idx, score, seg))
 
-    if len(segments[0]) > 95:
+    if scored[0][1] == 0 and len(segments[0]) > 95:
         header_seg = segments[0][:95].rsplit(" ", 1)[0].rstrip() or segments[0][:95].rstrip()
+    elif len(segments[0]) > max_chars:
+        header_seg = segments[0][:max_chars].rsplit(" ", 1)[0].rstrip() or segments[0][:max_chars].rstrip()
     else:
         header_seg = segments[0]
     chosen_map: Dict[int, str] = {0: header_seg}
@@ -438,6 +474,8 @@ _SEM_TOKEN_MAP = {
     "7th": "7",
     "seventh": "7",
     "vii": "7",
+    "vil": "7",
+    "vll": "7",
     "8th": "8",
     "eighth": "8",
     "viii": "8",
@@ -445,7 +483,7 @@ _SEM_TOKEN_MAP = {
 
 _SEM_ORD_PATTERN = (
     r"(?:1st|2nd|3rd|[4-8]th|first|second|third|fourth|fifth|sixth|seventh|eighth|"
-    r"VIII|VII|VI|IV|III|IlI|II|I|V)"
+    r"VIII|VII|VIl|Vll|VI|IV|III|IlI|II|I|V)"
 )
 
 _SEM_GROUP_BEFORE_RE = re.compile(
@@ -528,6 +566,22 @@ def _norm_circ(value: Any) -> str:
     return re.sub(r"\s+", "", str(value or "")).lower().rstrip(".,;:")
 
 
+def _norm_circ_text(value: Any) -> str:
+    text = str(value or "").lower()
+    text = re.sub(r"\s*([/-])\s*", r"\1", text)
+    text = re.sub(r"\s*\(\s*([^)]+?)\s*\)\s*", r"(\1)", text)
+    return re.sub(r"\s+", " ", text).strip()
+
+
+def _circ_in_text(norm_claim: str, hit_text: Any) -> bool:
+    if not norm_claim:
+        return False
+    norm_text = _norm_circ_text(hit_text)
+    if not norm_text:
+        return False
+    return bool(re.search(rf"(?<![a-z0-9]){re.escape(norm_claim)}(?![a-z0-9])", norm_text))
+
+
 def _circular_matches(claim_circ: Optional[str], hit: Dict[str, Any]) -> bool:
     if not claim_circ:
         return False
@@ -537,7 +591,7 @@ def _circular_matches(claim_circ: Optional[str], hit: Dict[str, Any]) -> bool:
     hit_circ = _norm_circ(hit.get("circular_no"))
     if hit_circ and norm_claim == hit_circ:
         return True
-    return norm_claim in _norm_circ(hit.get("text"))
+    return _circ_in_text(norm_claim, hit.get("text"))
 
 
 def _circular_conflicts(claim_circ: Optional[str], hit: Dict[str, Any]) -> bool:
@@ -547,7 +601,7 @@ def _circular_conflicts(claim_circ: Optional[str], hit: Dict[str, Any]) -> bool:
     hit_circ = _norm_circ(hit.get("circular_no"))
     if not norm_claim or not hit_circ:
         return False
-    if norm_claim == hit_circ or norm_claim in _norm_circ(hit.get("text")):
+    if norm_claim == hit_circ or _circ_in_text(norm_claim, hit.get("text")):
         return False
     return True
 
@@ -1279,12 +1333,142 @@ _GENERIC_EVENT_WORDS = frozenset({
 })
 
 
+_URL_RE = re.compile(
+    r"https?://[^\s<>\"')\]]+|www\.[^\s<>\"')\]]+|\b[a-z0-9-]+(?:\.[a-z0-9-]+)+/[^\s<>\"')\]]*",
+    re.IGNORECASE,
+)
+
+
+def _strip_urls(text: Any) -> str:
+    """Remove URLs/links so link path tokens (e.g. online-fee-payment-2) cannot match as evidence."""
+    return _URL_RE.sub(" ", str(text or ""))
+
+
+_KNOWN_ABBREVIATION_EXPANSIONS: Dict[str, Tuple[str, ...]] = {
+    "eddts": ("electronic", "document", "delivery", "tracking", "system"),
+}
+
+
+def _subject_token_matches(tok: str, ev_text_low: str, claim_event_low: str = "") -> bool:
+    """Match a subject token or its complete official abbreviation expansion."""
+    if tok in ev_text_low:
+        return True
+    expansion = _KNOWN_ABBREVIATION_EXPANSIONS.get(tok)
+    if expansion and all(part in ev_text_low for part in expansion):
+        return True
+    if claim_event_low:
+        for abbr, exp_parts in _KNOWN_ABBREVIATION_EXPANSIONS.items():
+            if tok in exp_parts and abbr in ev_text_low and all(part in claim_event_low for part in exp_parts):
+                return True
+    return False
+
+
 def _claim_subject_tokens(claim_event: str) -> List[str]:
     """Return significant non-generic tokens from a claim event string."""
     return [
         tok for tok in re.findall(r"[a-z0-9]{3,}", claim_event)
         if tok not in _GENERIC_EVENT_WORDS
     ]
+
+
+_PARSED_DIR = Path(__file__).resolve().parent.parent / "store" / "parsed"
+
+
+@functools.lru_cache(maxsize=64)
+def _load_parsed_pages_map(file_stem: str) -> Dict[int, str]:
+    cache_path = _PARSED_DIR / f"{file_stem}.json"
+    if not cache_path.exists():
+        return {}
+    try:
+        data = json.loads(cache_path.read_text(encoding="utf-8"))
+        out: Dict[int, str] = {}
+        for entry in data.get("pages") or []:
+            if isinstance(entry, dict) and entry.get("page") is not None:
+                out[int(entry["page"])] = str(entry.get("text") or "")
+        return out
+    except Exception:
+        return {}
+
+
+def _get_verified_cached_page_text(hit: Dict[str, Any]) -> Optional[str]:
+    """Return cached full text for hit's exact (file, page) iff hit text matches inside it."""
+    file_name = str(hit.get("file") or "").strip()
+    page_num = hit.get("page")
+    raw_text = str(hit.get("text") or "")
+    if not file_name or page_num is None or not raw_text.strip():
+        return None
+    try:
+        pages_map = _load_parsed_pages_map(Path(file_name).stem)
+        page_text = pages_map.get(int(page_num))
+    except (TypeError, ValueError):
+        return None
+    if not page_text:
+        return None
+    anchor = _normalize_ws(raw_text)[:60].lower()
+    if len(anchor) < 20 or anchor not in _normalize_ws(page_text).lower():
+        return None
+    return page_text
+
+
+def _same_page_header_lines(
+    hit: Dict[str, Any],
+    claim_exam: Any,
+    same_page_hits: Optional[List[Dict[str, Any]]] = None,
+) -> List[str]:
+    """Return same-page header lines providing exam details missing from a table-row chunk."""
+    if not claim_exam:
+        return []
+    hit_text = str(hit.get("text") or "")
+    c_sems, c_degrees, c_modes = _extract_exam_profile(claim_exam)
+    c_schemes = set(_SCHEME_YEAR_RE.findall(str(claim_exam)))
+    h_sems, h_degrees, h_modes = _extract_exam_profile(hit_text)
+    h_schemes = set(_SCHEME_YEAR_RE.findall(hit_text))
+    missing_detail = (
+        (c_degrees and not h_degrees)
+        or (c_sems and not h_sems)
+        or (c_modes and not h_modes)
+        or (c_schemes and not h_schemes)
+    )
+    if not missing_detail:
+        return []
+
+    sources: List[str] = []
+    if same_page_hits:
+        for h in same_page_hits:
+            if (
+                h is not hit
+                and h.get("file") == hit.get("file")
+                and h.get("page") == hit.get("page")
+                and h.get("text")
+            ):
+                sources.append(str(h.get("text")))
+    cached_page = _get_verified_cached_page_text(hit)
+    if cached_page:
+        sources.append(cached_page)
+
+    header_lines: List[str] = []
+    seen: set[str] = set()
+    for src in sources:
+        for raw_line in src.splitlines():
+            line = _normalize_ws(raw_line)
+            if not line or line in seen or line.lower() in hit_text.lower():
+                continue
+            if re.match(r"^Dr\.?\s*", line, re.IGNORECASE) or re.search(r"\bPh\.?\s*D\b", line, re.IGNORECASE):
+                continue
+            l_sems, l_degs, l_modes = _extract_exam_profile(line)
+            l_schemes = set(_SCHEME_YEAR_RE.findall(line))
+            aligned = (
+                (c_degrees and bool(l_degs & c_degrees))
+                or (c_sems and bool(l_sems & c_sems))
+                or (c_modes and bool(l_modes & c_modes))
+                or (c_schemes and bool(l_schemes & c_schemes))
+            )
+            if aligned or (not c_degrees and not c_sems and (l_degs or l_sems or l_modes or l_schemes)):
+                seen.add(line)
+                header_lines.append(line)
+                if len(header_lines) >= 2:
+                    return header_lines
+    return header_lines
 
 
 def _is_support_grounded(
@@ -1299,10 +1483,60 @@ def _is_support_grounded(
         return False
     if _exams_conflict(claim.get("exam"), hit_text):
         return False
+    if claim.get("exam"):
+        c_sems, c_degrees, c_modes = _extract_exam_profile(claim.get("exam"))
+        c_schemes = set(_SCHEME_YEAR_RE.findall(str(claim.get("exam"))))
+        exam_evidence_parts = [hit_text]
+        if same_page_hits:
+            for h in same_page_hits:
+                if (
+                    h is not matched_hit
+                    and h.get("file") == matched_hit.get("file")
+                    and h.get("page") == matched_hit.get("page")
+                    and h.get("text")
+                ):
+                    exam_evidence_parts.append(str(h.get("text")))
+        exam_evidence_text = " ".join(exam_evidence_parts)
+        h_sems, h_degrees, h_modes = _extract_exam_profile(exam_evidence_text)
+        h_schemes = set(_SCHEME_YEAR_RE.findall(exam_evidence_text))
+        if (
+            (c_degrees and not h_degrees)
+            or (c_sems and not h_sems)
+            or (c_modes and not h_modes)
+            or (c_schemes and not h_schemes)
+        ):
+            header_lines = _same_page_header_lines(matched_hit, claim.get("exam"), same_page_hits)
+            if header_lines:
+                header_text = " ".join(header_lines)
+                if _exams_conflict(claim.get("exam"), header_text):
+                    return False
+                exam_evidence_text = f"{exam_evidence_text} {header_text}"
+                h_sems, h_degrees, h_modes = _extract_exam_profile(exam_evidence_text)
+                h_schemes = set(_SCHEME_YEAR_RE.findall(exam_evidence_text))
+        if c_degrees and (not h_degrees or c_degrees.isdisjoint(h_degrees)):
+            return False
+        if c_sems and (not h_sems or ("all" not in h_sems and "all" not in c_sems and c_sems.isdisjoint(h_sems))):
+            return False
+        if c_modes and (not h_modes or c_modes.isdisjoint(h_modes)):
+            return False
+        if c_schemes and (not h_schemes or c_schemes.isdisjoint(h_schemes)):
+            return False
 
     claim_circ = str(claim.get("circular_no") or "").strip() or None
     if _circular_conflicts(claim_circ, matched_hit):
         return False
+    if claim_circ and not _circular_matches(claim_circ, matched_hit):
+        same_page_circ = bool(
+            same_page_hits
+            and any(
+                _circular_matches(claim_circ, h)
+                and h.get("file") == matched_hit.get("file")
+                and h.get("page") == matched_hit.get("page")
+                for h in same_page_hits
+            )
+        )
+        if not same_page_circ:
+            return False
 
     hit_dates = _extract_hit_dates(matched_hit, claim)
     claim_new_date = _normalize_iso_date(claim.get("new_date"))
@@ -1339,15 +1573,13 @@ def _is_support_grounded(
     aligned_text = " ".join(aligned_clauses)
 
     claim_notice_date = _normalize_iso_date(claim.get("notice_date"))
-    if claim_notice_date and (
-        (hit_dates["publication_dates"] and claim_notice_date not in hit_dates["publication_dates"])
-        or (
-            claim_new_date is None
-            and hit_dates["metadata_date"]
-            and claim_notice_date != hit_dates["metadata_date"]
-        )
-    ):
-        return False
+    if claim_notice_date:
+        if hit_dates["publication_dates"]:
+            if claim_notice_date not in hit_dates["publication_dates"]:
+                return False
+        elif claim_new_date is None:
+            if not hit_dates["metadata_date"] or claim_notice_date != hit_dates["metadata_date"]:
+                return False
 
     claim_event = str(claim.get("event") or "").strip().lower() or None
     if claim_event and re.match(r"^(?:possible|potential|tentative)\s+", claim_event):
@@ -1362,6 +1594,18 @@ def _is_support_grounded(
         claim_events = {claim_event}
     hit_events = _extract_hit_events(aligned_text) or _extract_hit_events(hit_text)
 
+    ev_text_low = _strip_urls(aligned_text or hit_text).lower()
+    if same_page_hits and claim_circ and _circular_matches(claim_circ, matched_hit):
+        same_page_extra = _strip_urls(" ".join(
+            str(h.get("text") or "")
+            for h in same_page_hits
+            if h is not matched_hit
+            and h.get("file") == matched_hit.get("file")
+            and h.get("page") == matched_hit.get("page")
+        )).lower()
+        if same_page_extra:
+            ev_text_low = f"{ev_text_low} {same_page_extra}"
+
     if claim_events and hit_events:
         compatible = set(claim_events)
         if claim_events & {"postponement", "reschedule"}:
@@ -1375,12 +1619,13 @@ def _is_support_grounded(
             "timetable", "auto-promotion", "revaluation",
         }
         is_freeform_admin = bool(claim_events) and not (claim_events & canonical_events)
-        ev_low = (aligned_text or hit_text).lower()
         freeform_tokens = [
             tok for tok in re.findall(r"[a-z0-9]{3,}", claim_event or "")
             if tok not in {"for", "the", "and", "with", "through", "from", "regarding"}
         ]
-        has_freeform_overlap = bool(freeform_tokens) and any(tok in ev_low for tok in freeform_tokens)
+        has_freeform_overlap = bool(freeform_tokens) and any(
+            _subject_token_matches(tok, ev_text_low, claim_event or "") for tok in freeform_tokens
+        )
         if compatible.isdisjoint(hit_events) and not (
             is_freeform_admin
             and claim_circ
@@ -1393,21 +1638,12 @@ def _is_support_grounded(
     # (e.g. "tuition fee refund application" must not match "revaluation application").
     if claim_event and claim_event not in {"postponement", "reschedule", "cancellation", "timetable"}:
         subj_tokens = _claim_subject_tokens(claim_event)
-        ev_text_low = (aligned_text or hit_text).lower()
-        if same_page_hits and claim_circ and _circular_matches(claim_circ, matched_hit):
-            same_page_extra = " ".join(
-                str(h.get("text") or "")
-                for h in same_page_hits
-                if h is not matched_hit
-                and h.get("file") == matched_hit.get("file")
-                and h.get("page") == matched_hit.get("page")
-            ).lower()
-            if same_page_extra:
-                ev_text_low = f"{ev_text_low} {same_page_extra}"
         if not subj_tokens and claim_circ is None and claim_new_date is None:
             return False
         if subj_tokens:
-            matched_subj = sum(1 for tok in subj_tokens if tok in ev_text_low)
+            matched_subj = sum(
+                1 for tok in subj_tokens if _subject_token_matches(tok, ev_text_low, claim_event or "")
+            )
             needed = 1 if len(subj_tokens) == 1 else max(2, (len(subj_tokens) + 1) // 2)
             if matched_subj < needed:
                 return False
@@ -1520,7 +1756,7 @@ def _is_contradiction_grounded(
         )
         if non_pub_dates and claim_new_date not in non_pub_dates:
             return True
-    clause_low = clause_str.lower()
+    clause_low = _strip_urls(clause_str).lower()
     if claim_event:
         subj_tokens = _claim_subject_tokens(claim_event)
         if any(
@@ -1699,13 +1935,16 @@ def _sibling_blocks_support(
 
 
 def _can_any_hit_ground(
-    claim: Dict[str, Any], selected_hits: List[Dict[str, Any]]
+    claim: Dict[str, Any],
+    selected_hits: List[Dict[str, Any]],
+    all_hits: Optional[List[Dict[str, Any]]] = None,
 ) -> bool:
     """Return True if at least one selected hit can pass support or contradiction grounding."""
     claim_circ = str(claim.get("circular_no") or "").strip() or None
     claim_event = str(claim.get("event") or "").strip().lower() or None
+    same_page_pool = all_hits if all_hits is not None else selected_hits
     for hit in selected_hits:
-        if _is_support_grounded(claim, hit, same_page_hits=selected_hits):
+        if _is_support_grounded(claim, hit, same_page_hits=same_page_pool):
             return True
         hit_text = str(hit.get("text") or "")
         for clause in _aligned_clauses(claim, hit_text) or ([hit_text] if hit_text.strip() else []):
@@ -1790,20 +2029,46 @@ def verify(claim: Dict[str, Any], hits: List[Dict[str, Any]]) -> Dict[str, Any]:
         selected_hits = _select_verify_hits(claim, all_hits, MAX_VERIFY_HITS)
         if not selected_hits or not _has_sufficient_aligned_claim(claim, selected_hits):
             return _not_found_result()
-        if not _can_any_hit_ground(claim, selected_hits):
+        groundable_hits = [
+            h for h in selected_hits
+            if _can_any_hit_ground(claim, [h], all_hits=all_hits)
+        ]
+        if not groundable_hits:
             logger.info("[P3 VERIFY] reason=no_groundable_hit (skipped LLM call)")
             return _not_found_result()
+        if len(all_hits) > MAX_VERIFY_HITS:
+            selected_hits = groundable_hits
 
         compact_claim = {
             k: v
             for k, v in claim.items()
             if k != "is_negated" and v is not None and str(v).strip() != ""
         }
+        specific_tokens, _ = _claim_search_tokens(compact_claim)
+        if len(selected_hits) > 1 and specific_tokens:
+            pruned_hits: List[Dict[str, Any]] = []
+            pages_with_specific: set[tuple[Any, Any]] = set()
+            for hit in selected_hits:
+                key = (hit.get("file"), hit.get("page"))
+                h_low = str(hit.get("text") or "").lower()
+                has_spec = any(tok in h_low for tok in specific_tokens)
+                if key in pages_with_specific and not has_spec:
+                    continue
+                if has_spec:
+                    pages_with_specific.add(key)
+                pruned_hits.append(hit)
+            if pruned_hits:
+                selected_hits = pruned_hits
+
         formatted_hits = []
         for idx, hit in enumerate(selected_hits):
+            raw_hit_text = str(hit.get("text") or "")
+            hdr_lines = _same_page_header_lines(hit, claim.get("exam"), all_hits)
+            prompt_source = f"{' '.join(hdr_lines)} {raw_hit_text}" if hdr_lines else raw_hit_text
+            prompt_source = _clean_prompt_text(prompt_source)
             entry: Dict[str, Any] = {
                 "index": idx,
-                "text": _compact_hit_text(hit.get("text"), compact_claim),
+                "text": _compact_hit_text(prompt_source, compact_claim),
             }
             for meta_key in ("circular_no", "date", "file", "page"):
                 if hit.get(meta_key) is not None:
