@@ -537,13 +537,15 @@ def _is_reference_list_date(wide_prefix: str) -> bool:
 
 def _extract_explicit_issue_dates(message: str) -> list[str]:
     """Return normalized ISO dates explicitly labeled as notice/circular issue dates."""
+    norm_msg = re.sub(r"\b(\d{1,2}\s+)0(CT(?:OBER)?)\b", r"\1O\2", message, flags=re.IGNORECASE)
+    norm_msg = re.sub(r"\b(\d{1,2}\s+)N0(V(?:EMBER)?)\b", r"\1NO\2", norm_msg, flags=re.IGNORECASE)
     found: list[str] = []
     for pattern in _NOTICE_DATE_PATTERNS:
-        for match in pattern.finditer(message):
-            prefix = message[max(0, match.start(1) - 60) : match.start(1)]
+        for match in pattern.finditer(norm_msg):
+            prefix = norm_msg[max(0, match.start(1) - 60) : match.start(1)]
             if _NON_ISSUE_DATE_PREFIX_RE.search(prefix):
                 continue
-            wide_prefix = message[max(0, match.start(1) - 260) : match.start(1)]
+            wide_prefix = norm_msg[max(0, match.start(1) - 260) : match.start(1)]
             if _is_reference_list_date(wide_prefix):
                 continue
             iso_date = _normalize_iso_date(match.group(1))
@@ -923,6 +925,32 @@ def extract_claim(message: str) -> ExtractedClaim:
                 "notice_date": det_claim["notice_date"],
                 "is_negated": False,
             }
+        if (
+            not is_negated
+            and det_claim["circular_no"]
+            and det_claim["event"] is None
+            and not re.search(r"\brevaluat", message, re.IGNORECASE)
+            and re.search(
+                r"\b(?:regulations?|notification|ombudsperson|advisory\s+committee|dated?\s+\d{1,2}\s+[A-Za-z]{3,9}\s+\d{4})\b",
+                message,
+                re.IGNORECASE,
+            )
+        ):
+            if det_claim["notice_date"] is None and det_claim["new_date"] is not None:
+                det_claim["notice_date"] = det_claim["new_date"]
+                det_claim["new_date"] = None
+            if det_claim["notice_date"] is None:
+                m_dt = re.search(r"\bdated?\s+(\d{1,2}\s+[A-Za-z]{3,9}\s+\d{4})\b", message, re.IGNORECASE)
+                if m_dt:
+                    from datetime import datetime as _dt
+                    for fmt in ("%d %b %Y", "%d %B %Y"):
+                        try:
+                            det_claim["notice_date"] = _dt.strptime(m_dt.group(1), fmt).strftime("%Y-%m-%d")
+                            break
+                        except ValueError:
+                            continue
+            det_claim["is_negated"] = False
+            return det_claim
 
         prompt = f"Notice:\n{message.strip()}"
         raw_result = chat_json(prompt=prompt, system_prompt=_SYSTEM_PROMPT)

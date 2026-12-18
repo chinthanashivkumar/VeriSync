@@ -3,6 +3,7 @@ VeriSync Streamlit Application.
 Web interface to verify forwarded VTU notices.
 """
 import os
+import threading
 import streamlit as st
 
 _HF_CACHE_DIR = os.path.expanduser(
@@ -22,21 +23,38 @@ st.set_page_config(
 
 
 @st.cache_resource(show_spinner=False)
-def _init_llm_warmup() -> bool:
-    """Warm up the Ollama model and preload the retrieval index once per server process."""
-    try:
-        from core.index import get_index
-        get_index()
-    except Exception:
-        pass
-    try:
-        llm.warmup_model()
-        return True
-    except Exception:
-        return False
+def _init_llm_warmup() -> dict:
+    """Start non-blocking background warmup of index, embeddings, and Ollama once."""
+    lock = threading.Lock()
+    state = {"ready": False, "error": None, "lock": lock}
+
+    def _worker() -> None:
+        with lock:
+            try:
+                from core.index import get_index, get_embeddings
+                get_index()
+                get_embeddings()
+            except Exception as exc:
+                state["error"] = str(exc)
+            try:
+                llm.warmup_model()
+            except Exception as exc:
+                state["error"] = state["error"] or str(exc)
+            finally:
+                state["ready"] = True
+
+    threading.Thread(target=_worker, daemon=True).start()
+    return state
 
 
-_init_llm_warmup()
+_warmup_state = _init_llm_warmup()
+warmup_placeholder = st.empty()
+if not _warmup_state.get("ready"):
+    warmup_placeholder.caption("Background model warmup in progress...")
+elif _warmup_state.get("error"):
+    warmup_placeholder.caption("Background warmup completed with fallback (models load on demand).")
+else:
+    warmup_placeholder.empty()
 
 st.title("VeriSync: Is this VTU notice real?")
 st.write(
@@ -85,6 +103,10 @@ if st.button("Verify Notice", type="primary"):
     else:
         try:
             with st.spinner("Analyzing notice and checking evidence..."):
+                if not _warmup_state.get("ready"):
+                    with _warmup_state["lock"]:
+                        pass
+                    warmup_placeholder.empty()
                 result = verify_notice(message)
         except Exception as exc:
             result = {
@@ -101,11 +123,12 @@ if st.button("Verify Notice", type="primary"):
             st.error(f"⚠️ Pipeline Error: {result['error'] or 'Unknown error'}")
 
         verdict = result.get("verdict", "Unverified")
+        verdict_norm = str(verdict).strip().lower()
 
         # Green/red/yellow status box
-        if verdict == "Verified":
+        if verdict_norm == "verified":
             st.success("### Verdict: VERIFIED\nOfficial circular supports this notice.")
-        elif verdict == "Contradicted":
+        elif verdict_norm == "contradicted":
             st.error("### Verdict: CONTRADICTED\nOfficial circular contradicts the claim in this notice.")
         else:
             st.warning("### Verdict: UNVERIFIED\nNo official circular found to confirm this claim, or suspicious elements detected.")
@@ -135,14 +158,41 @@ if st.button("Verify Notice", type="primary"):
         col2.metric("Source File", evidence.get("file") or "None")
         col3.metric("Page", str(evidence.get("page") if evidence.get("page") is not None else "None"))
 
+        prov = result.get("official_provenance") or {}
+        if prov.get("used_official_fallback") and (prov.get("official_pdf_url") or prov.get("official_source_url")):
+            st.caption("Official VTU Source Provenance")
+            if prov.get("official_source_url"):
+                st.markdown(f"- **Official Post:** {prov['official_source_url']}")
+            if prov.get("official_pdf_url"):
+                st.markdown(f"- **Official PDF:** {prov['official_pdf_url']} (Page {prov.get('official_page') or 'N/A'})")
+
         clause = evidence.get("clause")
         if clause:
             st.markdown(f"**Official Clause Cited:**\n> {clause}")
         else:
             st.write("No matching official clause cited.")
 
-        # Expander showing retrieved hits
         hits = result.get("hits", [])
+        if verdict_norm == "unverified":
+            claim_obj = result.get("claim", {})
+            if not hits:
+                st.info("Reason: No matching documents were retrieved from the indexed circulars.")
+            elif not any(claim_obj.get(k) for k in ("circular_no", "new_date", "notice_date", "exam")):
+                st.info("Reason: The notice lacks specific verifiable details (circular number, date, or exam).")
+            else:
+                st.info(
+                    "Reason: Retrieved documents did not match the claimed event, date, programme, "
+                    "or university (issuer) requirements."
+                )
+            if hits:
+                st.markdown("**Closest Retrieved Documents (Not Proof):**")
+                for idx, hit in enumerate(hits[:3], 1):
+                    st.caption(
+                        f"{idx}. `{hit.get('file', 'N/A')}` (Page {hit.get('page', 'N/A')}) "
+                        f"— Circular: `{hit.get('circular_no') or 'None'}`"
+                    )
+
+        # Expander showing retrieved hits
         with st.expander(f"🔍 Retrieved Evidence Hits ({len(hits)})"):
             if hits:
                 for idx, hit in enumerate(hits, 1):

@@ -15,6 +15,7 @@ from core.claim_extractor import extract_claim
 from core.forgery_rules import check_forgery, normalize_number
 from core.retriever import search
 from core.verdict import decide
+from core.official_verification import verify_with_official_fallback
 from core.verifier import verify
 
 _TRACKING_SHEET_PATH = Path(__file__).resolve().parent.parent / "store" / "tracking_sheet.csv"
@@ -82,6 +83,8 @@ def verify_notice(message: str) -> Dict[str, Any]:
     # Stage 1: Extract claim
     try:
         claim = extract_claim(message)
+        if isinstance(claim, dict) and not claim.get("raw_text"):
+            claim["raw_text"] = message
         if not isinstance(claim, dict):
             return {
                 "verdict": "Unverified",
@@ -124,9 +127,15 @@ def verify_notice(message: str) -> Dict[str, Any]:
             "error": f"Stage 'search' failed: {exc}",
         }
 
-    # Stage 3: Verify claim against evidence
+    # Stage 3: Verify claim against evidence (with official VTU fallback on not_found)
+    official_provenance: Dict[str, Any] = {
+        "used_official_fallback": False,
+        "official_source_url": None,
+        "official_pdf_url": None,
+        "official_page": None,
+    }
     try:
-        evidence = verify(claim, hits)
+        evidence, official_provenance = verify_with_official_fallback(claim, hits, verify_fn=verify)
         if not isinstance(evidence, dict) or "result" not in evidence:
             return {
                 "verdict": "Unverified",
@@ -185,6 +194,7 @@ def verify_notice(message: str) -> Dict[str, Any]:
         "verdict": verdict,
         "claim": claim,
         "evidence": evidence,
+        "official_provenance": official_provenance,
         "flags": flags,
         "hits": hits,
     }
