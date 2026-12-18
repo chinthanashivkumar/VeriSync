@@ -23,3 +23,5 @@ htmlcov/
 Thumbs.db
 .vscode/
 .idea/
+
+venv*/

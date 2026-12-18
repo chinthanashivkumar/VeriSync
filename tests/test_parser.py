@@ -31,6 +31,10 @@ def test_parse_digital_pdf(tmp_path: Path):
 
 
 def test_parse_scanned_ocr_fallback_and_corrupted_graceful(tmp_path: Path, monkeypatch):
+    # Isolate in-memory and on-disk OCR caches so this test is order-independent
+    monkeypatch.setattr("core.parser._MEMORY_CACHE", {})
+    monkeypatch.setattr("core.parser.OCR_CACHE_DIR", tmp_path / ".ocr_cache")
+
     # Blank/image-only page (< 50 chars) should trigger OCR fallback
     scanned_pdf = tmp_path / "scanned_notice.pdf"
     doc = fitz.open()
