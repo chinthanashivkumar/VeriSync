@@ -6,22 +6,42 @@ Purpose:
 End-to-end verification pipeline coordinating claim extraction, retrieval,
 evidence verification, forgery checks, and final verdict determination.
 """
+import csv
+import functools
+from pathlib import Path
 from typing import Any, Dict, List, Optional, Set
 
 from core.claim_extractor import extract_claim
-from core.forgery_rules import check_forgery
+from core.forgery_rules import check_forgery, normalize_number
 from core.retriever import search
 from core.verdict import decide
 from core.verifier import verify
 
+_TRACKING_SHEET_PATH = Path(__file__).resolve().parent.parent / "store" / "tracking_sheet.csv"
 
+
+@functools.lru_cache(maxsize=1)
 def known_numbers() -> Optional[Set[str]]:
     """
-    Return set of known circular numbers indexed in the system.
-    Returns None if known circular repository is not yet available.
+    Return set of normalized known circular numbers read from store/tracking_sheet.csv.
+    Returns None if the tracking sheet is missing or unreadable.
     """
     # TODO [P1/P2]: Return all indexed circular numbers from database / index metadata
-    return None
+    try:
+        with open(_TRACKING_SHEET_PATH, mode="r", encoding="utf-8-sig", newline="") as f:
+            reader = csv.DictReader(f)
+            if not reader.fieldnames or "circular number" not in reader.fieldnames:
+                return None
+            numbers: Set[str] = set()
+            for row in reader:
+                if (row.get("source") or "").strip() != "hand_verified":
+                    continue
+                norm = normalize_number(row.get("circular number"))
+                if norm:
+                    numbers.add(norm)
+            return numbers
+    except Exception:
+        return None
 
 
 def build_query(claim: Optional[Dict[str, Any]], message: str) -> str:
@@ -79,6 +99,40 @@ def verify_notice(message: str) -> Dict[str, Any]:
             "flags": [],
             "hits": [],
             "error": f"Stage 'extract_claim' failed: {exc}",
+        }
+
+    has_claim = any(claim.get(k) for k in ("event", "circular_no", "new_date"))
+    if not has_claim:
+        return {
+            "verdict": "Unverified",
+            "claim": claim,
+            "evidence": {
+                "result": "not_found",
+                "circular_no": None,
+                "file": None,
+                "page": None,
+                "clause": None,
+            },
+            "flags": [],
+            "hits": [],
+            "reason": "no_claim_fields",
+        }
+
+    has_fact = bool(claim.get("circular_no") or claim.get("new_date"))
+    if not has_fact:
+        return {
+            "verdict": "Unverified",
+            "claim": claim,
+            "evidence": {
+                "result": "not_found",
+                "circular_no": None,
+                "file": None,
+                "page": None,
+                "clause": None,
+            },
+            "flags": [],
+            "hits": [],
+            "reason": "insufficient_claim",
         }
 
     # Stage 2: Search evidence
