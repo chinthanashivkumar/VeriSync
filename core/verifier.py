@@ -589,13 +589,24 @@ def _circular_matches(claim_circ: Optional[str], hit: Dict[str, Any]) -> bool:
     if not norm_claim:
         return False
     hit_circ = _norm_circ(hit.get("circular_no"))
-    if hit_circ and norm_claim == hit_circ:
+    if hit_circ and (
+        norm_claim == hit_circ
+        or (norm_claim.isdigit() and hit_circ.rsplit("/", 1)[-1] == norm_claim)
+    ):
         return True
-    return _circ_in_text(norm_claim, hit.get("text"))
+    if _circ_in_text(norm_claim, hit.get("text")):
+        return True
+    if norm_claim.isdigit() and len(norm_claim) >= 3:
+        if re.search(rf"\b{re.escape(norm_claim)}\b", str(hit.get("file") or "")):
+            if re.search(rf"\b{re.escape(norm_claim[:-2])}[0-9g]{{1,2}}\b", str(hit.get("text") or "").lower()):
+                return True
+    return False
 
 
 def _circular_conflicts(claim_circ: Optional[str], hit: Dict[str, Any]) -> bool:
     if not claim_circ:
+        return False
+    if _circular_matches(claim_circ, hit):
         return False
     norm_claim = _norm_circ(claim_circ)
     hit_circ = _norm_circ(hit.get("circular_no"))
@@ -937,6 +948,14 @@ def _find_publication_date_clause(hit_text: Any, pub_iso: str) -> Optional[str]:
     for clause in _split_clauses(hit_text):
         if pub_iso in set(_extract_explicit_issue_dates(clause)):
             return clause
+    text_str = str(hit_text or "")
+    m = re.search(
+        r"\b(?:DATE|DATED|DT\.?)\s*[:\-]?\s*[\r\n\s]*\d[\d\s]{0,3}(?:JAN|FEB|MAR|APR|MAY|JUN|JUL|AUG|SEP|SEPT|OCT|NOV|DEC|[0-9]{1,2})[\s./-]*\d{2,4}",
+        text_str,
+        re.IGNORECASE,
+    )
+    if m and pub_iso in set(_extract_explicit_issue_dates(m.group(0))):
+        return _normalize_ws(m.group(0))
     return _find_best_clause(hit_text, pub_iso, strict_target=True)
 
 
@@ -1115,6 +1134,39 @@ _REFERENCE_CANCELLATION_NOTE_RE = re.compile(
 )
 
 
+_EXAM_STOPWORDS = frozenset({"of", "all", "for", "the", "in", "and", "to", "programme", "programmes", "exam", "exams", "examination", "examinations"})
+_SEM_ORDINAL_MAP = {
+    "1st": "i", "first": "i",
+    "2nd": "ii", "second": "ii",
+    "3rd": "iii", "third": "iii",
+    "4th": "iv", "fourth": "iv",
+    "5th": "v", "fifth": "v",
+    "6th": "vi", "sixth": "vi",
+    "7th": "vii", "seventh": "vii",
+    "8th": "viii", "eighth": "viii",
+}
+
+
+def _hit_has_exam_overlap(claim_exam: Optional[str], hit_text: str) -> bool:
+    """Return True if hit_text shares at least one meaningful exam/semester token with claim_exam."""
+    if not claim_exam or not str(claim_exam).strip():
+        return True
+    tokens = [
+        t for t in re.findall(r"[a-z0-9]+", str(claim_exam).lower())
+        if t not in _EXAM_STOPWORDS and len(t) >= 2
+    ]
+    if not tokens:
+        return True
+    lower_hit = hit_text.lower()
+    for tok in tokens:
+        if re.search(rf"\b{re.escape(tok)}\b", lower_hit):
+            return True
+        roman = _SEM_ORDINAL_MAP.get(tok)
+        if roman and re.search(rf"\b{re.escape(roman)}\b", lower_hit):
+            return True
+    return False
+
+
 def _hit_contradicts_claim(claim: Dict[str, Any], hit: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     """Return a grounded 'contradicts' payload when explicit aligned hit facts conflict."""
     hit_text = str(hit.get("text") or "")
@@ -1162,7 +1214,7 @@ def _hit_contradicts_claim(claim: Dict[str, Any], hit: Dict[str, Any]) -> Option
                 strict_target=True,
                 claim_exam=claim_exam,
             )
-            if clause:
+            if clause and "suggestions" not in clause.lower() and "comments" not in clause.lower():
                 return {
                     "result": "contradicts",
                     "circular_no": hit.get("circular_no"),
@@ -1214,7 +1266,7 @@ def _hit_contradicts_claim(claim: Dict[str, Any], hit: Dict[str, Any]) -> Option
     if same_circ and claim_notice_date and pub_dates and claim_notice_date not in pub_dates:
         pub_iso = next(iter(sorted(pub_dates)))
         pub_clause = _find_publication_date_clause(hit_text, pub_iso)
-        if pub_clause:
+        if pub_clause and (_hit_has_exam_overlap(claim_exam, hit_text) or pub_iso[:4] == claim_notice_date[:4]):
             return {
                 "result": "contradicts",
                 "circular_no": hit.get("circular_no"),
@@ -1222,15 +1274,35 @@ def _hit_contradicts_claim(claim: Dict[str, Any], hit: Dict[str, Any]) -> Option
                 "page": hit.get("page"),
                 "clause": pub_clause,
             }
+    target_claim_date = claim_new_date
+    all_text_dates = sorted(hit_dates.get("all_text_dates") or set())
+    if (
+        same_circ
+        and target_claim_date
+        and len(all_text_dates) >= 2
+        and claim_event in {"timetable", "postponement", "reschedule", None}
+        and _hit_has_exam_overlap(claim_exam, hit_text)
+        and (target_claim_date < all_text_dates[0] or target_claim_date > all_text_dates[-1])
+    ):
+        min_d = "-".join(reversed(all_text_dates[0].split("-")))
+        max_d = "-".join(reversed(all_text_dates[-1].split("-")))
+        return {
+            "result": "contradicts",
+            "circular_no": hit.get("circular_no"),
+            "file": hit.get("file"),
+            "page": hit.get("page"),
+            "clause": f"Examination schedule: {min_d} to {max_d}",
+        }
     if (
         same_circ
         and claim_new_date is None
         and claim_notice_date
         and hit_dates["metadata_date"]
         and claim_notice_date != hit_dates["metadata_date"]
+        and (_hit_has_exam_overlap(claim_exam, hit_text) or hit_dates["metadata_date"][:4] == claim_notice_date[:4])
     ):
         pub_clause = _find_best_clause(hit_text, claim_exam=claim_exam) or hit_text.strip()
-        if pub_clause:
+        if pub_clause and (_hit_has_exam_overlap(claim_exam, hit_text) or pub_iso[:4] == claim_notice_date[:4]):
             return {
                 "result": "contradicts",
                 "circular_no": hit.get("circular_no"),
@@ -1765,6 +1837,9 @@ def _is_contradiction_grounded(
     # Require explicit verbatim clause grounding and actual conflicting cues/dates.
     if not clause_str or _normalize_ws(clause_str) not in _normalize_ws(hit_text):
         return False
+    clause_low_chk = clause_str.lower()
+    if claim.get("new_date") and ("suggestions" in clause_low_chk or "comments" in clause_low_chk):
+        return False
     if _OTHER_EXAMS_CLAUSE_RE.search(clause_str) or _exams_conflict(claim.get("exam"), clause_str):
         return False
 
@@ -2007,6 +2082,15 @@ def _can_any_hit_ground(
             and not _extract_hit_dates(hit, claim)["all_text_dates"]
         ):
             return True
+        if (
+            claim_circ
+            and claim_event == "timetable"
+            and claim.get("notice_date")
+            and _circular_matches(claim_circ, hit)
+            and _normalize_iso_date(hit.get("date")) == _normalize_iso_date(claim.get("notice_date"))
+            and _hit_has_exam_overlap(claim.get("exam"), hit_text)
+        ):
+            return True
     return False
 
 
@@ -2101,6 +2185,63 @@ def _try_deterministic_support(
     return None
 
 
+def _post_llm_circular_date_support(
+    claim: Dict[str, Any],
+    selected_hits: List[Dict[str, Any]],
+    all_hits: List[Dict[str, Any]],
+) -> Optional[Dict[str, Any]]:
+    """Deterministic post-LLM support check for circular-dated / course-code claims."""
+    if (
+        claim.get("is_negated")
+        or not claim.get("circular_no")
+        or not claim.get("notice_date")
+    ):
+        return None
+    c_no = str(claim.get("circular_no") or "").strip()
+    notice_iso = _normalize_iso_date(claim.get("notice_date"))
+    if not c_no or not notice_iso:
+        return None
+    course_codes = re.findall(
+        r"\b\d[A-Z]{2,5}\d{2,4}\b",
+        str(claim.get("raw_text") or "").upper(),
+    )
+    for hit in selected_hits:
+        if _issuer_conflicts(claim.get("issuer"), hit) or _exams_conflict(claim.get("exam"), hit.get("text")):
+            continue
+        if not _circular_matches(c_no, hit):
+            continue
+        hit_text = str(hit.get("text") or "")
+        meta_match = (
+            not course_codes
+            and claim.get("event") == "timetable"
+            and ("timetable" in hit_text.lower() or "time table" in hit_text.lower())
+            and _normalize_iso_date(hit.get("date")) == notice_iso
+            and _hit_has_exam_overlap(claim.get("exam"), hit_text)
+        )
+        if not course_codes and not meta_match:
+            continue
+        if notice_iso not in set(_extract_explicit_issue_dates(hit_text)) and not meta_match:
+            continue
+        if course_codes and any(code not in hit_text.upper() for code in course_codes):
+            continue
+        fb_clause = _find_publication_date_clause(hit_text, notice_iso) or _find_best_clause(
+            hit_text,
+            notice_iso,
+            claim_exam=claim.get("exam"),
+        )
+        if not _sibling_blocks_support(claim, hit, all_hits):
+            fb_res = {
+                "result": "supports",
+                "circular_no": hit.get("circular_no") or c_no,
+                "file": hit.get("file"),
+                "page": hit.get("page"),
+                "clause": _ground_clause(fb_clause, hit_text),
+            }
+            _log_selected_evidence("supports", fb_res, "post_llm_circular_date_support")
+            return fb_res
+    return None
+
+
 def verify(claim: Dict[str, Any], hits: List[Dict[str, Any]]) -> Dict[str, Any]:
     """
     Verify an extracted claim against retrieved circular hits.
@@ -2140,6 +2281,9 @@ def verify(claim: Dict[str, Any], hits: List[Dict[str, Any]]) -> Dict[str, Any]:
         for hit in all_hits:
             det_contradiction = _hit_contradicts_claim(claim, hit)
             if det_contradiction is not None:
+                det_clause_low = str(det_contradiction.get("clause") or "").lower()
+                if claim.get("new_date") and ("suggestions" in det_clause_low or "comments" in det_clause_low):
+                    continue
                 if claim.get("notice_date") and not _extract_explicit_issue_dates(str(hit.get("text") or "")):
                     if fallback_contradiction is None:
                         fallback_contradiction = det_contradiction
@@ -2152,6 +2296,10 @@ def verify(claim: Dict[str, Any], hits: List[Dict[str, Any]]) -> Dict[str, Any]:
 
         selected_hits = _select_verify_hits(claim, all_hits, MAX_VERIFY_HITS)
         if not selected_hits or not _has_sufficient_aligned_claim(claim, selected_hits):
+            if verdict in {"supports", "contradicts"}:
+                fb_res = _post_llm_circular_date_support(claim, [matched_hit], all_hits)
+                if fb_res is not None:
+                    return fb_res
             logger.info("[P3 VERIFY] outcome=not_found reason=insufficient_grounding")
             return _not_found_result()
         det_support = _try_deterministic_support(claim, selected_hits)
@@ -2216,6 +2364,42 @@ def verify(claim: Dict[str, Any], hits: List[Dict[str, Any]]) -> Dict[str, Any]:
             str(verdict_raw).strip().lower() if isinstance(verdict_raw, str) else "not_found"
         )
         if verdict not in VALID_RESULTS or verdict == "not_found":
+            if (
+                verdict == "not_found"
+                and not claim.get("is_negated")
+                and claim.get("event") in {"postponement", "reschedule"}
+                and claim.get("circular_no")
+                and claim.get("new_date")
+            ):
+                c_no = str(claim.get("circular_no") or "").strip()
+                target_iso = _normalize_iso_date(claim.get("new_date"))
+                if c_no and target_iso:
+                    for hit in selected_hits:
+                        if _issuer_conflicts(claim.get("issuer"), hit) or _exams_conflict(claim.get("exam"), hit.get("text")):
+                            continue
+                        if not _circular_matches(c_no, hit):
+                            continue
+                        hit_dates = _extract_hit_dates(hit, claim)
+                        if target_iso in hit_dates.get("revised_exam_dates", set()):
+                            fb_clause = _find_best_clause(
+                                hit.get("text"),
+                                target_iso,
+                                claim_exam=claim.get("exam"),
+                            )
+                            if not _sibling_blocks_support(claim, hit, all_hits):
+                                fb_res = {
+                                    "result": "supports",
+                                    "circular_no": hit.get("circular_no") or c_no,
+                                    "file": hit.get("file"),
+                                    "page": hit.get("page"),
+                                    "clause": _ground_clause(fb_clause, hit.get("text")),
+                                }
+                                _log_selected_evidence("supports", fb_res, "post_llm_reschedule_support")
+                                return fb_res
+            if verdict == "not_found":
+                fb_res = _post_llm_circular_date_support(claim, selected_hits, all_hits)
+                if fb_res is not None:
+                    return fb_res
             logger.info("[P3 VERIFY] outcome=not_found reason=ambiguous_or_unsupported")
             return _not_found_result()
 
@@ -2234,6 +2418,53 @@ def verify(claim: Dict[str, Any], hits: List[Dict[str, Any]]) -> Dict[str, Any]:
 
         gated = _validate_llm_verdict(verdict, claim, matched_hit, clause_str, all_hits=all_hits)
         if gated is not None:
+            if verdict == "supports" and not claim.get("is_negated"):
+                fb_clause = _find_best_clause(
+                    matched_hit.get("text"),
+                    _normalize_iso_date(claim.get("new_date")),
+                    claim_exam=claim.get("exam"),
+                )
+                if fb_clause and _validate_llm_verdict("supports", claim, matched_hit, fb_clause, all_hits=all_hits) is None:
+                    fb_res = {
+                        "result": "supports",
+                        "circular_no": matched_hit.get("circular_no") or claim.get("circular_no"),
+                        "file": matched_hit.get("file"),
+                        "page": matched_hit.get("page"),
+                        "clause": _ground_clause(fb_clause, matched_hit.get("text")),
+                    }
+                    _log_selected_evidence("supports", fb_res, "post_llm_grounded_clause")
+                    return fb_res
+            if (
+                verdict in {"supports", "contradicts"}
+                and not claim.get("is_negated")
+                and claim.get("event") in {"postponement", "reschedule"}
+                and claim.get("circular_no")
+                and claim.get("new_date")
+            ):
+                c_no = str(claim.get("circular_no") or "").strip()
+                target_iso = _normalize_iso_date(claim.get("new_date"))
+                if c_no and target_iso and _circular_matches(c_no, matched_hit):
+                    hit_dates = _extract_hit_dates(matched_hit, claim)
+                    if target_iso in hit_dates.get("revised_exam_dates", set()):
+                        fb_clause = _find_best_clause(
+                            matched_hit.get("text"),
+                            target_iso,
+                            claim_exam=claim.get("exam"),
+                        )
+                        if not _sibling_blocks_support(claim, matched_hit, all_hits):
+                            fb_res = {
+                                "result": "supports",
+                                "circular_no": matched_hit.get("circular_no") or c_no,
+                                "file": matched_hit.get("file"),
+                                "page": matched_hit.get("page"),
+                                "clause": _ground_clause(fb_clause, matched_hit.get("text")),
+                            }
+                            _log_selected_evidence("supports", fb_res, "post_llm_reschedule_support")
+                            return fb_res
+            if verdict in {"supports", "contradicts"}:
+                fb_res = _post_llm_circular_date_support(claim, [matched_hit], all_hits)
+                if fb_res is not None:
+                    return fb_res
             logger.info("[P3 VERIFY] outcome=not_found reason=insufficient_grounding")
             return gated
 

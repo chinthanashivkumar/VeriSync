@@ -829,7 +829,7 @@ def test_tier3_three_candidate_limit_enforced(tmp_path):
     assert len(fetch_calls) == 3
 
 
-def test_tier3_not_found_candidate_not_persisted_to_permanent_cache(tmp_path, monkeypatch):
+def test_tier3_not_found_candidate_persisted_to_permanent_cache(tmp_path, monkeypatch):
     from core import official_verification
 
     seen_cache_dirs = []
@@ -848,9 +848,7 @@ def test_tier3_not_found_candidate_not_persisted_to_permanent_cache(tmp_path, mo
         official_dir=tmp_path,
     )
     assert res["result"] == "not_found"
-    assert len(seen_cache_dirs) == 1
-    assert seen_cache_dirs[0] != tmp_path
-    assert list(tmp_path.iterdir()) == []
+    assert seen_cache_dirs == [tmp_path]
 
 
 def test_tier3_verified_candidate_persisted_to_permanent_cache(tmp_path, monkeypatch):
@@ -879,9 +877,7 @@ def test_tier3_verified_candidate_persisted_to_permanent_cache(tmp_path, monkeyp
     )
     assert res["result"] == "supports"
     assert prov["used_official_fallback"] is True
-    assert len(seen_cache_dirs) == 2
-    assert seen_cache_dirs[0] != tmp_path
-    assert seen_cache_dirs[1] == tmp_path
+    assert seen_cache_dirs == [tmp_path]
 
 
 def test_parse_pdf_cached_rejects_mismatched_sha256_and_falls_back(tmp_path, monkeypatch):
@@ -1053,3 +1049,42 @@ def test_parse_pdf_cached_reparses_when_pdf_modified_or_hash_missing(tmp_path, m
     assert len(parse_calls) == 2
     saved = json.loads((parsed_dir / "mod.json").read_text(encoding="utf-8"))
     assert saved["pdf_sha256"] == hashlib.sha256(b"%PDF-1.4\nv2-updated").hexdigest()
+
+
+def test_tier2_deduplicates_identical_sha256_pdfs(tmp_path, monkeypatch):
+    import json
+    from core import official_verification as ov
+
+    pdf_a = tmp_path / "dup_a.pdf"
+    pdf_b = tmp_path / "dup_b.pdf"
+    pdf_c = tmp_path / "unique_c.pdf"
+    pdf_a.write_bytes(b"%PDF-1.4 identical")
+    pdf_b.write_bytes(b"%PDF-1.4 identical")
+    pdf_c.write_bytes(b"%PDF-1.4 different")
+
+    manifest = {
+        "https://vtu.ac.in/wp-content/uploads/2026/12/dup_a.pdf": {"file": "dup_a.pdf"},
+        "https://vtu.ac.in/wp-content/uploads/2026/12/dup_b.pdf": {"file": "dup_b.pdf"},
+        "https://vtu.ac.in/wp-content/uploads/2026/12/unique_c.pdf": {"file": "unique_c.pdf"},
+    }
+    (tmp_path / ".manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+
+    monkeypatch.setattr(
+        ov,
+        "_parse_pdf_cached",
+        lambda p: [{"page": 1, "text": "same text" if "dup_" in p.name else "different text"}],
+    )
+    calls = []
+
+    def _fake_verify(claim, hits):
+        calls.append([h["file"] for h in hits])
+        return {"result": "not_found", "circular_no": None, "file": None, "page": None, "clause": None}
+
+    ov._verify_tier2_cached_official_pdfs(
+        {"raw_text": "test", "circular_no": "5260"},
+        _fake_verify,
+        tmp_path,
+    )
+    assert len(calls) == 2
+    assert calls[0] == ["dup_a.pdf"]
+    assert calls[1] == ["unique_c.pdf"]

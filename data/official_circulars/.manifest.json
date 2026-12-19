@@ -1,8 +1,24 @@
 {
+  "https://vtu.ac.in/wp-content/uploads/2019/03/complying.pdf": {
+    "file": "complying.pdf",
+    "source_url": "https://vtu.ac.in/2018/05/10392/"
+  },
+  "https://vtu.ac.in/wp-content/uploads/2019/12/Approved-Scheme-III-to-VIII-semesters-of-UG-Programme-BE-in-\u201cElectronics-and-Instrumentation-Engineering\u201d-EI.pdf": {
+    "file": "Approved-Scheme-III-to-VIII-semesters-of-UG-Programme-BE-in-_Electronics-and-Instrumentation-Engineering_-EI.pdf",
+    "source_url": "https://vtu.ac.in/b-e-scheme-syllabus/"
+  },
+  "https://vtu.ac.in/wp-content/uploads/2019/12/First-year-B.ARch_.-2015-2016-scheme-and-syllabus-as-per-CBCS-CIRCULAR-Continuation-of-2009-Scheme-B.Arch_.-for-III-to-X-Semester-for-the-students-admitted-during-2014-15.pdf": {
+    "file": "First-year-B.ARch_.-2015-2016-scheme-and-syllabus-as-per-CBCS-CIRCULAR-Continuation-of-2009-Scheme-B.Arch_.-for-III-to-X-Semester-for-the-students-admitted-during-2014-15.pdf",
+    "source_url": "https://vtu.ac.in/b-e-scheme-syllabus/"
+  },
   "https://vtu.ac.in/wp-content/uploads/2023/12/4837.pdf": {
     "file": "4837.pdf",
     "sha256": "4357eb0fe0b5a6f45b13d250404a5289cd630ec6823859a5f7e77b15caa952fe",
     "source": "corpus"
+  },
+  "https://vtu.ac.in/wp-content/uploads/2024/01/Circular-Updated-Syllabus-of-the-course-subject-22MCA331-Block-Chain-Technolohy.pdf": {
+    "file": "Circular-Updated-Syllabus-of-the-course-subject-22MCA331-Block-Chain-Technolohy.pdf",
+    "source_url": "https://vtu.ac.in/pg-scheme-syllabus/"
   },
   "https://vtu.ac.in/wp-content/uploads/2025/12/12B.pdf": {
     "file": "12B.pdf",
@@ -14,6 +30,10 @@
     "sha256": "d156843236981e5898b58423f6823a8b98185596a665802dfc9a4d6370616a16",
     "source": "corpus"
   },
+  "https://vtu.ac.in/wp-content/uploads/2025/12/Circular-4596-Registrar-for-PEC-and-OEC-Courses-8th-Semester-B.E.-B.Tech_.2022-Scheme.pdf": {
+    "file": "Circular-4596-Registrar-for-PEC-and-OEC-Courses-8th-Semester-B.E.-B.Tech_.2022-Scheme.pdf",
+    "source_url": "https://vtu.ac.in/b-e-scheme-syllabus/"
+  },
   "https://vtu.ac.in/wp-content/uploads/2026/08/2465-1st-Sem-UG-Academic-Calendar-2026-27-1-2.pdf": {
     "file": "2026-07_other_01.pdf",
     "sha256": "076b69399e7565147df30073f65173a7e781f020f7b2d052b5fd9900806e71bc",
@@ -23,5 +43,13 @@
   "https://vtu.ac.in/wp-content/uploads/2026/10/Circular-10082026165551.pdf": {
     "file": "Circular-10082026165551.pdf",
     "source_url": "https://vtu.ac.in/2026/10/41720/"
+  },
+  "https://vtu.ac.in/wp-content/uploads/2026/12/5260-Revision-Subject-Code-%E2%80%93MAS-I-Sem-MTech-5.pdf": {
+    "file": "5260-Revision-Subject-Code-_E2_80_93MAS-I-Sem-MTech-5.pdf",
+    "source_url": "https://vtu.ac.in/pg-scheme-syllabus/"
+  },
+  "https://vtu.ac.in/wp-content/uploads/2026/12/5260-Revision-Subject-Code-\u2013MAS-I-Sem-MTech-5.pdf": {
+    "file": "5260-Revision-Subject-Code-_MAS-I-Sem-MTech-5.pdf",
+    "source_url": "https://vtu.ac.in/2026/12/42275/"
   }
 }

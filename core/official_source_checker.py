@@ -430,30 +430,6 @@ def discover_official_candidates(
                 if res is not None:
                     all_candidates.extend(res[0])
 
-        wp_matched = match_candidates(claim, all_candidates)
-        need_archive_crawl = (
-            not wp_matched
-            or (bool(claim.get("notice_date")) and not any(c.get("date") for c in wp_matched))
-        )
-        if need_archive_crawl:
-            eff_max_pages = min(max_pages, 2) if use_wp_search else max_pages
-            for base_url in category_urls:
-                if not is_approved_vtu_url(base_url):
-                    continue
-                base = base_url.rstrip("/") + "/"
-                for page_num in range(1, max(1, min(eff_max_pages, MAX_ARCHIVE_PAGES)) + 1):
-                    if discovery_budget_seconds is not None and (clock_fn() - start_time) >= discovery_budget_seconds:
-                        break
-                    page_url = base if page_num == 1 else f"{base}page/{page_num}/"
-                    req_state["page"] = page_num
-                    res = _fetch_page(page_url, http, sleep_fn, clock_fn, req_state, cache_ttl)
-                    if res is None:
-                        break
-                    cands, has_next = res
-                    all_candidates.extend(cands)
-                    if not has_next:
-                        break
-
         if max_post_pages > 0 and not match_candidates(claim, all_candidates) and use_wp_search:
             # Follow top-ranked intermediate VTU post pages across subject + circular_no queries
             seen_posts: set[str] = set()
@@ -482,6 +458,30 @@ def discover_official_candidates(
                         if post_title and c.get("title", "").lower().endswith(".pdf"):
                             c["title"] = f"{post_title} ({c['title']})"
                     all_candidates.extend(res[0])
+
+        wp_matched = match_candidates(claim, all_candidates)
+        need_archive_crawl = (
+            not wp_matched
+            or (bool(claim.get("notice_date")) and not any(c.get("date") for c in wp_matched))
+        )
+        if need_archive_crawl:
+            eff_max_pages = min(max_pages, 2) if use_wp_search else max_pages
+            for base_url in category_urls:
+                if not is_approved_vtu_url(base_url):
+                    continue
+                base = base_url.rstrip("/") + "/"
+                for page_num in range(1, max(1, min(eff_max_pages, MAX_ARCHIVE_PAGES)) + 1):
+                    if discovery_budget_seconds is not None and (clock_fn() - start_time) >= discovery_budget_seconds:
+                        break
+                    page_url = base if page_num == 1 else f"{base}page/{page_num}/"
+                    req_state["page"] = page_num
+                    res = _fetch_page(page_url, http, sleep_fn, clock_fn, req_state, cache_ttl)
+                    if res is None:
+                        break
+                    cands, has_next = res
+                    all_candidates.extend(cands)
+                    if not has_next:
+                        break
     finally:
         if own_client:
             http.close()

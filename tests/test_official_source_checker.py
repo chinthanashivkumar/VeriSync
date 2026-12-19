@@ -740,3 +740,42 @@ def test_discover_official_candidates_respects_discovery_budget():
     assert res == []
     # 1st WP search (15s) + 1st archive page (30s >= 20s) -> stops early
     assert len(requested) <= 2
+
+
+def test_discover_circular_5260_from_official_post_page():
+    clear_discovery_cache()
+    search_html = """
+    <html><body>
+      <article><h2><a href="https://vtu.ac.in/2026/12/42275/">Revision of Subject Code - Mathematical Concepts for Aerospace Engineering (MAS)</a></h2></article>
+    </body></html>
+    """
+    post_html = """
+    <html><body>
+      <a href="https://vtu.ac.in/wp-content/uploads/2026/12/5260-Revision-Subject-Code-–MAS-I-Sem-MTech-5.pdf">5260-Revision-Subject-Code-–MAS-I-Sem-MTech-5.pdf</a>
+    </body></html>
+    """
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        if "?s=" in url:
+            return httpx.Response(200, text=search_html)
+        if url.rstrip("/") == "https://vtu.ac.in/2026/12/42275":
+            return httpx.Response(200, text=post_html)
+        return httpx.Response(404, text="")
+
+    client = httpx.Client(transport=httpx.MockTransport(handler))
+    claim = {
+        "circular_no": "5260",
+        "notice_date": "2026-12-14",
+        "raw_text": "Mathematical Concepts for Aerospace Engineering (MAS) First Semester M.Tech circular No. 5260",
+    }
+    try:
+        cands = discover_official_candidates(
+            claim, category_urls=[], client=client, sleep_fn=lambda _: None
+        )
+    finally:
+        client.close()
+
+    assert len(cands) == 1
+    assert cands[0]["source_url"] == "https://vtu.ac.in/2026/12/42275/"
+    assert "5260-Revision-Subject-Code" in cands[0]["pdf_url"]

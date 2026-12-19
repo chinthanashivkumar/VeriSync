@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import hashlib
 import logging
+import re
 import tempfile
 import time
 from pathlib import Path
@@ -99,6 +101,7 @@ def _verify_tier2_cached_official_pdfs(
     official_dir: Path,
     verified_urls_out: Optional[set[str]] = None,
     corpus_dir: Optional[Path] = None,
+    authoritative_miss_out: Optional[List[bool]] = None,
 ) -> Optional[Tuple[Dict[str, Any], Dict[str, Any]]]:
     """Tier 2: Check previously downloaded official PDFs in data/official_circulars/."""
     try:
@@ -116,6 +119,7 @@ def _verify_tier2_cached_official_pdfs(
     q_tokens = {t for t in str(claim.get("raw_text") or "").lower().split() if len(t) >= 4}
 
     prepared: List[Tuple[int, int, str, Optional[str], List[Dict[str, Any]]]] = []
+    seen_sha256: set[str] = set()
     for idx, (pdf_url, entry) in enumerate(manifest.items()):
         try:
             if not is_approved_vtu_url(pdf_url):
@@ -124,6 +128,12 @@ def _verify_tier2_cached_official_pdfs(
             if cached_path is None:
                 continue
             pages = _parse_pdf_cached(cached_path)
+            content_sha = hashlib.sha256(
+                "\n".join(str(p.get("text") or "") for p in (pages or [])).encode("utf-8", errors="ignore")
+            ).hexdigest()
+            if content_sha in seen_sha256:
+                continue
+            seen_sha256.add(content_sha)
             cached_hits = _build_hits(
                 pages,
                 cached_path.name,
@@ -162,6 +172,34 @@ def _verify_tier2_cached_official_pdfs(
                     "official_pdf_url": pdf_url,
                     "official_page": cached_result.get("page"),
                 }
+            if (
+                authoritative_miss_out is not None
+                and cached_result.get("result") == "not_found"
+                and claim.get("circular_no")
+                and claim.get("notice_date")
+            ):
+                from core.verifier import (
+                    _circular_matches,
+                    _extract_explicit_issue_dates,
+                    _normalize_iso_date,
+                )
+                course_codes = re.findall(
+                    r"\b\d[A-Z]{2,5}\d{2,4}\b",
+                    str(claim.get("raw_text") or "").upper(),
+                )
+                notice_iso = _normalize_iso_date(claim.get("notice_date"))
+                if course_codes and notice_iso:
+                    for ch in cached_hits:
+                        ch_text = str(ch.get("text") or "")
+                        if (
+                            _circular_matches(str(claim.get("circular_no")), ch)
+                            and notice_iso in set(_extract_explicit_issue_dates(ch_text))
+                            and any(code not in ch_text.upper() for code in course_codes)
+                        ):
+                            authoritative_miss_out.append(True)
+                            break
+            if authoritative_miss_out:
+                break
         except Exception:
             continue
     return None
@@ -193,15 +231,25 @@ def verify_with_official_fallback(
     resolved_dir = official_dir or DEFAULT_OFFICIAL_CIRCULARS_DIR
     seen_urls: set[str] = set()
     t2_start = time.perf_counter()
+    authoritative_miss: List[bool] = []
     tier2_match = _verify_tier2_cached_official_pdfs(
         claim,
         verify_fn,
         resolved_dir,
         verified_urls_out=seen_urls,
+        authoritative_miss_out=authoritative_miss,
     )
     logger.info("[P3 TIMING] tier2_verify=%.3fs matched=%s", time.perf_counter() - t2_start, tier2_match is not None)
     if tier2_match is not None:
         return tier2_match
+    if authoritative_miss:
+        logger.info("[P3 TIMING] tier3_skipped=True reason=authoritative_tier2_course_code_absent")
+        return base_result, {
+            "used_official_fallback": False,
+            "official_source_url": None,
+            "official_pdf_url": None,
+            "official_page": None,
+        }
 
     t3_disc_start = time.perf_counter()
     try:
@@ -225,48 +273,20 @@ def verify_with_official_fallback(
 
         t_cand = time.perf_counter()
         if fetch_fn is download_and_parse_official_pdf:
-            with tempfile.TemporaryDirectory(prefix="verisync_t3_") as tmp_t3:
-                official_hits = fetch_fn(
-                    pdf_url,
-                    circular_no=None,
-                    date=cand.get("date"),
-                    cache_dir=Path(tmp_t3),
-                    source_url=cand.get("source_url"),
-                )
-                if not official_hits:
-                    continue
-                official_result = verify_fn(claim, official_hits)
-                logger.info(
-                    "[P3 TIMING] tier3_cand=%.3fs url=%s result=%s",
-                    time.perf_counter() - t_cand,
-                    pdf_url,
-                    official_result.get("result"),
-                )
-                if official_result.get("result") in {"supports", "contradicts"}:
-                    try:
-                        fetch_fn(
-                            pdf_url,
-                            circular_no=None,
-                            date=cand.get("date"),
-                            cache_dir=resolved_dir,
-                            source_url=cand.get("source_url"),
-                        )
-                    except Exception:
-                        pass
-                    return official_result, {
-                        "used_official_fallback": True,
-                        "official_source_url": cand.get("source_url"),
-                        "official_pdf_url": pdf_url,
-                        "official_page": official_result.get("page"),
-                    }
-            continue
-
-        official_hits = fetch_fn(
-            pdf_url,
-            circular_no=None,
-            date=cand.get("date"),
-            source_url=cand.get("source_url"),
-        )
+            official_hits = fetch_fn(
+                pdf_url,
+                circular_no=None,
+                date=cand.get("date"),
+                cache_dir=resolved_dir,
+                source_url=cand.get("source_url"),
+            )
+        else:
+            official_hits = fetch_fn(
+                pdf_url,
+                circular_no=None,
+                date=cand.get("date"),
+                source_url=cand.get("source_url"),
+            )
         if not official_hits:
             continue
 

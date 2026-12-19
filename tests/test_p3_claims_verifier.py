@@ -7757,3 +7757,457 @@ def test_genuine_academic_calendar_contradiction_still_grounded():
         )
         is True
     )
+
+
+def test_extract_claim_extracts_numeric_labeled_circular_no_5260():
+    msg = (
+        "VTU has issued a notification dated 14-12-2026 regarding the revision of the "
+        "subject code for Mathematical Concepts for Aerospace Engineering (MAS) in the "
+        "First Semester M.Tech programme. Students of First Semester M.Tech Aerospace "
+        "Engineering are instructed to follow the revised subject code as per the "
+        "official VTU circular No. 5260."
+    )
+    claim = claim_extractor.extract_claim(msg)
+    assert claim["circular_no"] == "5260"
+    assert claim["notice_date"] == "2026-12-14"
+    assert claim["issuer"] == "VTU"
+
+
+def test_circular_77_postponement_to_21_08_2026_supports(monkeypatch):
+    monkeypatch.setattr(
+        verifier,
+        "chat_json",
+        lambda *a, **kw: {"result": "supports", "hit_index": 0},
+    )
+    claim = {
+        "event": "postponement",
+        "exam": None,
+        "new_date": "2026-08-21",
+        "circular_no": "VTU/Exam/QPDS/CW(1)/2025-2026/77",
+        "issuer": "VTU",
+        "notice_date": None,
+        "is_negated": False,
+        "raw_text": "VTU Notification: Exams under VTU/Exam/QPDS/CW(1)/2025-2026/77 postponed to 21.08.2026",
+    }
+    hits = [
+        {
+            "file": "2026-08_postponement_changed_01.pdf",
+            "page": 1,
+            "circular_no": "VTU/Exam/QPDS/CW(1)/2025-2026/77",
+            "date": "2026-08-08",
+            "text": (
+                "Ref.No/VTU/Exam/QPDS/CW(1)/2025-2026/77\nDate: 8 AUG 2026\nCIRCULAR\n"
+                "Sub:Rescheduling of B.E.[2017 Scheme]Examination,June/July 2026.\n"
+                "S1.\nSubject\nScheduled\nRescheduled\nNo.\ncode\nDate/Time\nDate/Time\n"
+                "20/08/2026\n21/08/2026\n17EC46\n1\n9:30am-12:30pm\n9:30am-12:30pm"
+            ),
+        }
+    ]
+    res = verifier.verify(claim, hits)
+    assert res["result"] == "supports"
+    assert res["circular_no"] == "VTU/Exam/QPDS/CW(1)/2025-2026/77"
+    assert res["file"] == "2026-08_postponement_changed_01.pdf"
+    assert res["page"] == 1
+
+
+def test_circular_77_conflicting_date_does_not_support():
+    claim = {
+        "event": "postponement",
+        "exam": None,
+        "new_date": "2026-08-25",
+        "circular_no": "VTU/Exam/QPDS/CW(1)/2025-2026/77",
+        "issuer": "VTU",
+        "notice_date": None,
+        "is_negated": False,
+        "raw_text": "VTU Notification: Exams under VTU/Exam/QPDS/CW(1)/2025-2026/77 postponed to 25.08.2026",
+    }
+    hits = [
+        {
+            "file": "2026-08_postponement_changed_01.pdf",
+            "page": 1,
+            "circular_no": "VTU/Exam/QPDS/CW(1)/2025-2026/77",
+            "date": "2026-08-08",
+            "text": (
+                "Ref.No/VTU/Exam/QPDS/CW(1)/2025-2026/77\nDate: 8 AUG 2026\nCIRCULAR\n"
+                "Sub:Rescheduling of B.E.[2017 Scheme]Examination,June/July 2026.\n"
+                "S1.\nSubject\nScheduled\nRescheduled\nNo.\ncode\nDate/Time\nDate/Time\n"
+                "20/08/2026\n21/08/2026\n17EC46\n1\n9:30am-12:30pm\n9:30am-12:30pm"
+            ),
+        }
+    ]
+    assert verifier._try_deterministic_support(claim, hits) is None
+
+
+def test_find_publication_date_clause_handles_ocr_newline_and_digit_spaces():
+    assert (
+        verifier._find_publication_date_clause("REF: 52G\nDATE:\n1 0 DEC 2026\nCIRCULAR", "2026-12-10")
+        == "DATE: 1 0 DEC 2026"
+    )
+    assert (
+        verifier._find_publication_date_clause("DATE: 1 0 DEC 2026", "2026-12-10")
+        == "DATE: 1 0 DEC 2026"
+    )
+    assert (
+        verifier._find_publication_date_clause("DATE: 10 DEC 2026", "2026-12-10")
+        == "DATE: 10 DEC 2026"
+    )
+
+
+def test_circular_5260_claimed_date_14_12_2026_contradicts():
+    claim = {
+        "event": "revision of subject code",
+        "exam": "First Semester M.Tech",
+        "new_date": None,
+        "circular_no": "5260",
+        "issuer": "VTU",
+        "notice_date": "2026-12-14",
+        "is_negated": False,
+        "raw_text": "VTU notification dated 14-12-2026 Circular No. 5260",
+    }
+    hits = [
+        {
+            "file": "5260-Revision-Subject-Code-_E2_80_93MAS-I-Sem-MTech-5.pdf",
+            "page": 1,
+            "circular_no": None,
+            "date": None,
+            "text": "REF:VTU/BGM/CIR/010/2026/52G\nDATE:\n1 0 DEC 2026\nCIRCULAR\nSubject: Revision of Subject Code",
+        }
+    ]
+    res = verifier.verify(claim, hits)
+    assert res["result"] == "contradicts"
+    assert res["file"] == "5260-Revision-Subject-Code-_E2_80_93MAS-I-Sem-MTech-5.pdf"
+    assert res["page"] == 1
+    assert res["clause"] == "DATE: 1 0 DEC 2026"
+
+
+def test_verifier_circular_5260_post_llm_support_and_wrong_code_rejection(monkeypatch):
+    monkeypatch.setattr(
+        verifier,
+        "chat_json",
+        lambda prompt, system_prompt=None: {"result": "not_found"},
+    )
+    hit = {
+        "file": "5260-Revision-Subject-Code-_E2_80_93MAS-I-Sem-MTech-5.pdf",
+        "page": 1,
+        "circular_no": "VTU/BGM/CIR/010/2026/52G",
+        "date": "2026-12-10",
+        "text": (
+            "VISVESVARAYA TECHNOLOGICAL UNIVERSITY, BELAGAVI\n"
+            "REF:VTU/BGM/CIR/010/2026/52G\n"
+            "DATE:\n1 0 DEC 2026\n"
+            "Sub: Revision of Subject Code for Mathematical Concepts for Aerospace Engineering (MAS) "
+            "in the First Semester M.Tech programme.\n"
+            "Old Subject Code: 1MMAT101\n"
+            "Revised Subject Code: 1MMAS101\n"
+        ),
+    }
+    valid_claim = {
+        "event": "revision",
+        "exam": "First Semester M.Tech",
+        "circular_no": "5260",
+        "notice_date": "2026-12-10",
+        "issuer": "VTU",
+        "is_negated": False,
+        "raw_text": (
+            "VTU has issued a notification dated 10-12-2026 regarding the revision of the subject code "
+            "for Mathematical Concepts for Aerospace Engineering (MAS) to 1MMAS101 as per Circular No. 5260."
+        ),
+    }
+    res_ok = verifier.verify(valid_claim, [hit])
+    assert res_ok["result"] == "supports"
+    assert res_ok["file"] == "5260-Revision-Subject-Code-_E2_80_93MAS-I-Sem-MTech-5.pdf"
+    assert res_ok["page"] == 1
+
+    wrong_code_claim = dict(valid_claim)
+    wrong_code_claim["raw_text"] = (
+        "VTU has issued a notification dated 10-12-2026 regarding the revision of the subject code "
+        "for Mathematical Concepts for Aerospace Engineering (MAS) to 1MMAS999 as per Circular No. 5260."
+    )
+    res_bad = verifier.verify(wrong_code_claim, [hit])
+    assert res_bad["result"] == "not_found"
+
+
+def test_verifier_circular_5260_gated_contradicts_falls_back_to_support(monkeypatch):
+    monkeypatch.setattr(
+        verifier,
+        "chat_json",
+        lambda prompt, system_prompt=None: {
+            "result": "supports",
+            "hit_index": 0,
+            "clause": "ungrounded clause",
+        },
+    )
+    hit = {
+        "file": "5260-Revision-Subject-Code-_E2_80_93MAS-I-Sem-MTech-5.pdf",
+        "page": 1,
+        "circular_no": "VTU/BGM/CIR/010/2026/52G",
+        "date": "2026-12-10",
+        "text": (
+            "VISVESVARAYA TECHNOLOGICAL UNIVERSITY, BELAGAVI\n"
+            "REF:VTU/BGM/CIR/010/2026/52G\n"
+            "DATE:\n1 0 DEC 2026\n"
+            "Sub: Revision of Subject Code for Mathematical Concepts for Aerospace Engineering (MAS) "
+            "in the First Semester M.Tech programme.\n"
+            "Old Subject Code: 1MMAT101\n"
+            "Revised Subject Code: 1MMAS101\n"
+        ),
+    }
+    valid_claim = {
+        "event": "revision",
+        "exam": "First Semester M.Tech",
+        "circular_no": "5260",
+        "notice_date": "2026-12-10",
+        "issuer": "VTU",
+        "is_negated": False,
+        "raw_text": (
+            "VTU has issued a notification dated 10-12-2026 regarding the revision of the subject code "
+            "for Mathematical Concepts for Aerospace Engineering (MAS) to 1MMAS101 as per Circular No. 5260."
+        ),
+    }
+    res = verifier.verify(valid_claim, [hit])
+    assert res["result"] == "supports"
+    assert res["file"] == "5260-Revision-Subject-Code-_E2_80_93MAS-I-Sem-MTech-5.pdf"
+    assert res["page"] == 1
+
+
+def test_verifier_circular_870_rejects_unrelated_complying_pdf(monkeypatch):
+    monkeypatch.setattr(
+        verifier,
+        "chat_json",
+        lambda *a, **kw: {"result": "not_found"},
+    )
+    complying_hit = {
+        "file": "complying.pdf",
+        "page": 1,
+        "circular_no": "VTU/BGM/870",
+        "date": "2018-05-03",
+        "text": "Visvesvaraya Technological University\nDate : 3 MAY 2018\nSub: Complying with AICTE norms.",
+    }
+    claim_870 = {
+        "event": None,
+        "exam": "3rd semester",
+        "circular_no": "870",
+        "notice_date": "2026-12-15",
+        "issuer": "VTU",
+        "is_negated": False,
+        "raw_text": "VTU Circular No. 870 dated 15.12.2026 regarding 3rd semester timetable.",
+    }
+    res = verifier.verify(claim_870, [complying_hit])
+    assert res["result"] == "not_found"
+
+
+def test_verifier_circular_870_page4_contradicts_and_page1_comments_ignored(monkeypatch):
+    monkeypatch.setattr(
+        verifier,
+        "chat_json",
+        lambda *a, **kw: {"result": "not_found"},
+    )
+    page1_hit = {
+        "file": "2026-08_timetable_02.pdf",
+        "page": 1,
+        "circular_no": "VTU/BGM/Exam/870",
+        "date": "2026-08-25",
+        "text": (
+            "VTU Circular No. 870\n"
+            "Suggestions / comments are welcome, but must be submitted on or before 25-08-2026."
+        ),
+    }
+    page4_hit = {
+        "file": "2026-08_timetable_02.pdf",
+        "page": 4,
+        "circular_no": "VTU/BGM/Exam/870",
+        "date": "2026-08-25",
+        "text": (
+            "B.E. (2022 Scheme) III-Semester Revised Draft Time Table\n"
+            "Date of Examination: 16-09-2026 to 12-10-2026\n"
+        ),
+    }
+    claim_870 = {
+        "event": "postponement",
+        "exam": "3rd semester",
+        "new_date": "2026-12-15",
+        "circular_no": "870",
+        "issuer": "VTU",
+        "is_negated": False,
+        "raw_text": "VTU Circular No. 870 dated 15.12.2026 regarding 3rd semester timetable.",
+    }
+    # Page 1 comments deadline alone must not contradict
+    res_p1 = verifier.verify(claim_870, [page1_hit])
+    assert res_p1["result"] == "not_found"
+
+    # Missing evidence -> not_found
+    res_empty = verifier.verify(claim_870, [])
+    assert res_empty["result"] == "not_found"
+
+    # Page 4 timetable -> grounded contradiction or not_found (never complying.pdf)
+    res_p4 = verifier.verify(claim_870, [page4_hit])
+    assert res_p4["result"] in {"contradicts", "not_found"}
+
+
+def test_verifier_circular_870_includes_rank3_page4_hit(monkeypatch):
+    captured = {}
+
+    def _fake_chat(prompt, system_prompt=None):
+        import json as _json
+        captured["payload"] = _json.loads(prompt)
+        return {"result": "not_found"}
+
+    monkeypatch.setattr(verifier, "chat_json", _fake_chat)
+    hits = [
+        {
+            "file": "2026-08_timetable_04.pdf",
+            "page": 1,
+            "circular_no": "VTU/Exam/QPDS/CW(1)/2026-2027/896",
+            "text": "VTU/Exam/QPDS/CW(1)/2026-2027/896 Draft Time Table",
+        },
+        {
+            "file": "2026-08_timetable_02.pdf",
+            "page": 1,
+            "circular_no": "VTU/Exam/QPDS/CW(1)/2026-2027/870",
+            "text": "VTU/Exam/QPDS/CW(1)/2026-2027/870 Date: 2 2 AUG 2026",
+        },
+        {
+            "file": "2026-08_timetable_02.pdf",
+            "page": 4,
+            "circular_no": "VTU/Exam/QPDS/CW(1)/2026-2027/870",
+            "text": "B.E. (2022 Scheme) III-Semester Revised Draft Time Table 16-09-2026 to 12-10-2026",
+        },
+    ]
+    claim = {
+        "event": "postponement",
+        "exam": "3rd semester",
+        "new_date": "2026-12-15",
+        "circular_no": "870",
+        "issuer": "VTU",
+        "is_negated": False,
+        "raw_text": "VTU Circular No. 870 dated 15.12.2026 regarding 3rd semester timetable.",
+    }
+    selected = verifier._select_verify_hits(claim, hits, 5)
+    assert ("2026-08_timetable_02.pdf", 4) in [(h.get("file"), h.get("page")) for h in selected]
+
+
+
+def test_verifier_circular_870_page4_chunk_without_timetable_word():
+    page4_chunk = {
+        "file": "2026-08_timetable_02.pdf",
+        "page": 4,
+        "circular_no": "VTU/Exam/QPDS/CW(1)/2026-2027/870",
+        "date": "2026-08-22",
+        "text": (
+            "B.E. (2022 Scheme) III - Semester\n"
+            "16-09-2026, Wednesday\n"
+            "12-10-2026, Monday\n"
+        ),
+    }
+    for bad_date in ("2026-12-15", "2026-09-05"):
+        claim = {
+            "event": "timetable",
+            "exam": "3rd semester",
+            "new_date": bad_date,
+            "circular_no": "870",
+            "issuer": "VTU",
+            "notice_date": None,
+            "is_negated": False,
+            "raw_text": f"VTU Circular No. 870: 3rd semester exam on {bad_date}.",
+        }
+        res = verifier._hit_contradicts_claim(claim, page4_chunk)
+        assert res is not None
+        assert res["result"] == "contradicts"
+        assert res["file"] == "2026-08_timetable_02.pdf"
+        assert res["page"] == 4
+        assert "16-09-2026 to 12-10-2026" in (res.get("clause") or "")
+
+    # Inside schedule -> no contradiction
+    in_claim = {
+        "event": "timetable",
+        "exam": "3rd semester",
+        "new_date": "2026-09-25",
+        "circular_no": "870",
+        "issuer": "VTU",
+        "notice_date": None,
+        "is_negated": False,
+        "raw_text": "VTU Circular No. 870: 3rd semester exam on 25.09.2026.",
+    }
+    assert verifier._hit_contradicts_claim(in_claim, page4_chunk) is None
+
+
+def test_verifier_circular_870_page1_publication_date_integration(monkeypatch):
+    monkeypatch.setattr(
+        verifier,
+        "chat_json",
+        lambda *a, **kw: pytest.fail("Deterministic publication-date contradiction should not call LLM"),
+    )
+    hits = [
+        {
+            "file": "2026-08_timetable_04.pdf",
+            "page": 1,
+            "circular_no": "VTU/Exam/QPDS/CW(1)/2026-2027/896",
+            "date": "2026-08-25",
+            "text": "VTU/Exam/QPDS/CW(1)/2026-2027/896 Draft Time Table",
+        },
+        {
+            "file": "2026-08_timetable_02.pdf",
+            "page": 1,
+            "circular_no": "VTU/Exam/QPDS/CW(1)/2026-2027/870",
+            "date": "2026-08-22",
+            "text": (
+                "VTU/Exam/QPDS/CW(1)/2026-2027/870\n"
+                "Date: 2 2 AUG 2026\n"
+                "CIRCULAR\n"
+                "Sub: Revised Draft Time Table for B.E./B.Tech. III-Semester."
+            ),
+        },
+    ]
+    for bad_date in ("2026-12-15", "2026-09-05"):
+        claim = {
+            "event": "timetable",
+            "exam": "3rd semester",
+            "new_date": None,
+            "circular_no": "870",
+            "issuer": "VTU",
+            "notice_date": bad_date,
+            "is_negated": False,
+            "raw_text": f"VTU Circular No. 870 dated {bad_date} regarding 3rd semester timetable.",
+        }
+        res = verifier.verify(claim, hits)
+        assert res["result"] == "contradicts"
+        assert res["file"] == "2026-08_timetable_02.pdf"
+        assert res["page"] == 1
+        assert "2 2 AUG 2026" in (res.get("clause") or "")
+
+
+def test_verifier_circular_870_cross_page_metadata_date_support(monkeypatch):
+    monkeypatch.setattr(
+        verifier,
+        "chat_json",
+        lambda *a, **kw: {"result": "not_found"},
+    )
+    page4_hit = {
+        "file": "2026-08_timetable_02.pdf",
+        "page": 4,
+        "circular_no": "VTU/Exam/QPDS/CW(1)/2026-2027/870",
+        "date": "2026-08-22",
+        "text": (
+            "Revised Draft Time Table for Eligible Students of B.E./B.Tech.\n"
+            "B.E. (2022 Scheme) III - Semester\n"
+            "16-09-2026, Wednesday\n"
+            "12-10-2026, Monday\n"
+        ),
+    }
+    valid_claim = {
+        "event": "timetable",
+        "exam": "III Semester 2022 Scheme",
+        "new_date": None,
+        "circular_no": "870",
+        "issuer": "VTU",
+        "notice_date": "2026-08-22",
+        "is_negated": False,
+        "raw_text": (
+            "VTU issued Circular No. 870 dated 22.08.2026 regarding the revised draft timetable "
+            "for B.E. (2022 Scheme) III Semester examinations."
+        ),
+    }
+    res = verifier.verify(valid_claim, [page4_hit])
+    assert res["result"] == "supports"
+    assert res["file"] == "2026-08_timetable_02.pdf"
+    assert res["page"] == 4
