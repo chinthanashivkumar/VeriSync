@@ -19,7 +19,6 @@ from core.screenshot_ocr import extract_text_from_screenshot
 
 st.set_page_config(
     page_title="VeriSync - VTU Notice Verifier",
-    page_icon="🔍",
     layout="centered",
 )
 
@@ -57,6 +56,329 @@ elif _warmup_state.get("error"):
     warmup_placeholder.caption("Background warmup completed with fallback (models load on demand).")
 else:
     warmup_placeholder.empty()
+
+st.markdown(
+    """
+    <div id="top"></div>
+    <style>
+    html {
+        scroll-behavior: smooth;
+    }
+    @media (prefers-reduced-motion: reduce) {
+        html {
+            scroll-behavior: auto;
+        }
+    }
+    html, body, .stApp, [data-testid="stAppViewContainer"] {
+        background-color: #EEF3F8;
+        color: #111827;
+        font-size: 16px;
+    }
+    [data-testid="stHeader"] {
+        background-color: #E6EEF6;
+        border-bottom: 1px solid #CBD5E1;
+    }
+    [data-testid="stMainBlockContainer"] {
+        max-width: 800px;
+        padding-top: 2rem;
+        padding-bottom: 3rem;
+    }
+    [data-testid="stSidebar"] {
+        background-color: #F5F8FB;
+        border-left: 4px solid #3B82F6;
+        border-right: 1px solid #CBD5E1;
+        color: #111827;
+    }
+    [data-testid="stSidebar"] h1,
+    [data-testid="stSidebar"] h2,
+    [data-testid="stSidebar"] h3 {
+        color: #1E293B;
+        font-weight: 600;
+    }
+    [data-testid="stSidebar"] ol {
+        list-style: none;
+        padding-left: 0;
+        margin-left: 0;
+        counter-reset: step-counter;
+    }
+    [data-testid="stSidebar"] ol li {
+        counter-increment: step-counter;
+        background-color: #FFFFFF;
+        border: 1px solid #E5E7EB;
+        border-radius: 12px;
+        box-shadow: 0 1px 2px rgba(15, 23, 42, 0.06);
+        padding: 12px 14px;
+        margin-bottom: 10px;
+        display: flex;
+        align-items: flex-start;
+        gap: 10px;
+    }
+    [data-testid="stSidebar"] ol li::before {
+        content: counter(step-counter);
+        background-color: #3B82F6;
+        color: #FFFFFF;
+        width: 28px;
+        height: 28px;
+        min-width: 28px;
+        border-radius: 9999px;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        font-size: 14px;
+        font-weight: 600;
+        line-height: 1;
+    }
+    [data-testid="stSidebar"] ol li p {
+        margin: 0;
+    }
+    [data-testid="stSidebar"] ul {
+        list-style: none;
+        padding-left: 0;
+        margin-left: 0;
+    }
+    [data-testid="stSidebar"] ul li {
+        background-color: #FFFFFF;
+        border: 1px solid #E5E7EB;
+        border-radius: 12px;
+        box-shadow: 0 1px 2px rgba(15, 23, 42, 0.06);
+        padding: 12px 14px;
+        margin-bottom: 10px;
+    }
+    [data-testid="stSidebar"] ul li:nth-child(1) {
+        border-left: 4px solid #15803D;
+    }
+    [data-testid="stSidebar"] ul li:nth-child(2) {
+        border-left: 4px solid #B91C1C;
+    }
+    [data-testid="stSidebar"] ul li:nth-child(3) {
+        border-left: 4px solid #B45309;
+    }
+    [data-testid="stSidebar"] ul li p {
+        margin: 0;
+    }
+    .stApp p,
+    .stApp li,
+    [data-testid="stMarkdownContainer"] p,
+    [data-testid="stMarkdownContainer"] li,
+    [data-testid="stTextArea"] label,
+    [data-testid="stTextArea"] textarea,
+    [data-testid="stFileUploader"] label,
+    [data-testid="stCaptionContainer"],
+    [data-testid="stCaptionContainer"] p {
+        font-size: 16px;
+        line-height: 1.5;
+        color: #111827;
+    }
+    .stApp h1 {
+        font-size: 28px;
+        font-weight: 700;
+        color: #111827;
+    }
+    .stApp h2 {
+        font-size: 22px;
+        font-weight: 600;
+        color: #111827;
+    }
+    .stApp h3 {
+        font-size: 18px;
+        font-weight: 600;
+        color: #111827;
+        border-left: 4px solid #3B82F6;
+        padding-left: 12px;
+        border-bottom: 1px solid #E5E7EB;
+        padding-bottom: 8px;
+    }
+    [data-testid="stAlert"] h3 {
+        border-left: none;
+        padding-left: 0;
+        border-bottom: none;
+        padding-bottom: 0;
+    }
+    [data-testid="stTextArea"] textarea {
+        background-color: #FFFFFF;
+        color: #111827;
+        border: 1px solid #E5E7EB;
+        border-radius: 8px;
+        box-shadow: 0 1px 2px rgba(15, 23, 42, 0.06);
+    }
+    [data-testid="stTextArea"] textarea:focus {
+        border-color: #1E293B;
+        box-shadow: 0 0 0 1px #1E293B;
+    }
+    [data-testid="stBaseButton-primary"],
+    button[kind="primary"] {
+        background-color: #1E293B;
+        color: #FFFFFF;
+        border: 1px solid #1E293B;
+        border-radius: 8px;
+        font-size: 16px;
+        font-weight: 600;
+        min-height: 44px;
+    }
+    [data-testid="stBaseButton-primary"] p,
+    button[kind="primary"] p {
+        color: #FFFFFF;
+    }
+    [data-testid="stBaseButton-primary"]:hover,
+    button[kind="primary"]:hover {
+        background-color: #1E293B;
+        color: #FFFFFF;
+        border-color: #1E293B;
+        opacity: 0.92;
+    }
+    [data-testid="stBaseButton-secondary"],
+    button[kind="secondary"] {
+        background-color: #FFFFFF;
+        color: #111827;
+        border: 1px solid #E5E7EB;
+        border-radius: 8px;
+        font-size: 16px;
+        font-weight: 500;
+        min-height: 44px;
+    }
+    [data-testid="stBaseButton-secondary"]:hover,
+    button[kind="secondary"]:hover {
+        background-color: #F8F9FA;
+        color: #111827;
+        border-color: #1E293B;
+    }
+    [data-testid="stMetric"] {
+        background-color: #FFFFFF;
+        border: 1px solid #E5E7EB;
+        border-radius: 12px;
+        box-shadow: 0 1px 2px rgba(15, 23, 42, 0.06);
+        padding: 16px;
+    }
+    [data-testid="stExpander"] {
+        background-color: #FFFFFF;
+        border: 1px solid #E5E7EB;
+        border-radius: 12px;
+        box-shadow: 0 1px 2px rgba(15, 23, 42, 0.06);
+    }
+    [data-testid="stJson"] {
+        background-color: #FFFFFF;
+        border: 1px solid #E5E7EB;
+        border-radius: 12px;
+        box-shadow: 0 1px 2px rgba(15, 23, 42, 0.06);
+        padding: 12px;
+    }
+    [data-testid="stFileUploader"] section {
+        background-color: #FFFFFF;
+        border: 1px solid #E5E7EB;
+        border-radius: 12px;
+        box-shadow: 0 1px 2px rgba(15, 23, 42, 0.06);
+    }
+    blockquote {
+        background-color: #FFFFFF;
+        border: 1px solid #E5E7EB;
+        border-left: 4px solid #3B82F6;
+        border-radius: 8px;
+        box-shadow: 0 1px 2px rgba(15, 23, 42, 0.06);
+        padding: 12px 16px;
+        color: #111827;
+    }
+    [data-testid="stAlertContainer"]:has([data-testid="stAlertContentInfo"]),
+    [data-testid="stAlert"]:has([data-testid="stAlertContentInfo"]) {
+        background-color: #FFFFFF;
+        border: 1px solid #E5E7EB;
+        border-radius: 12px;
+        box-shadow: 0 1px 2px rgba(15, 23, 42, 0.06);
+        color: #111827;
+    }
+    [data-testid="stAlertContainer"]:has([data-testid="stAlertContentSuccess"]),
+    [data-testid="stAlert"]:has([data-testid="stAlertContentSuccess"]) {
+        background-color: #ECFDF5;
+        border: 1.5px solid #86EFAC;
+        border-radius: 12px;
+        color: #15803D;
+    }
+    [data-testid="stAlertContentSuccess"] h3,
+    [data-testid="stAlertContentSuccess"] p {
+        color: #15803D;
+    }
+    [data-testid="stAlertContainer"]:has([data-testid="stAlertContentError"]),
+    [data-testid="stAlert"]:has([data-testid="stAlertContentError"]) {
+        background-color: #FEF2F2;
+        border: 1.5px solid #FCA5A5;
+        border-radius: 12px;
+        color: #B91C1C;
+    }
+    [data-testid="stAlertContentError"] h3,
+    [data-testid="stAlertContentError"] p {
+        color: #B91C1C;
+    }
+    [data-testid="stAlertContainer"]:has([data-testid="stAlertContentWarning"]),
+    [data-testid="stAlert"]:has([data-testid="stAlertContentWarning"]) {
+        background-color: #FFFBEB;
+        border: 1.5px solid #FCD34D;
+        border-radius: 12px;
+        color: #B45309;
+    }
+    [data-testid="stAlertContentWarning"] h3,
+    [data-testid="stAlertContentWarning"] p {
+        color: #B45309;
+    }
+    .back-to-top {
+        position: fixed;
+        bottom: 24px;
+        right: 24px;
+        z-index: 999;
+        background-color: #1E293B;
+        color: #FFFFFF !important;
+        border-radius: 8px;
+        padding: 10px 16px;
+        font-size: 16px;
+        font-weight: 600;
+        text-decoration: none;
+        box-shadow: 0 1px 2px rgba(15, 23, 42, 0.06);
+    }
+    .back-to-top:hover {
+        opacity: 0.92;
+        color: #FFFFFF !important;
+        text-decoration: none;
+    }
+    @media (max-width: 768px) {
+        [data-testid="stMainBlockContainer"] {
+            padding-left: 16px;
+            padding-right: 16px;
+            max-width: 100%;
+        }
+        [data-testid="stBaseButton-primary"],
+        button[kind="primary"],
+        [data-testid="stBaseButton-secondary"],
+        button[kind="secondary"] {
+            width: 100%;
+            min-height: 44px;
+        }
+        [data-testid="stTextArea"] textarea {
+            min-height: 120px;
+        }
+        [data-testid="stAlertContainer"]:has([data-testid="stAlertContentSuccess"]),
+        [data-testid="stAlert"]:has([data-testid="stAlertContentSuccess"]),
+        [data-testid="stAlertContainer"]:has([data-testid="stAlertContentError"]),
+        [data-testid="stAlert"]:has([data-testid="stAlertContentError"]),
+        [data-testid="stAlertContainer"]:has([data-testid="stAlertContentWarning"]),
+        [data-testid="stAlert"]:has([data-testid="stAlertContentWarning"]) {
+            font-size: 18px;
+            padding: 12px 16px;
+        }
+        [data-testid="stAlertContentSuccess"] h3,
+        [data-testid="stAlertContentError"] h3,
+        [data-testid="stAlertContentWarning"] h3 {
+            font-size: 18px;
+        }
+        .stApp h2 {
+            font-size: 20px;
+        }
+        .stApp h3 {
+            font-size: 18px;
+        }
+    }
+    </style>
+    <a class="back-to-top" href="#top">Back to top ↑</a>
+    """,
+    unsafe_allow_html=True,
+)
 
 st.title("VeriSync: Is this VTU notice real?")
 st.write(
@@ -232,11 +554,11 @@ if verify_clicked:
             st.caption("Soft warnings are only hints; hard warnings mean something is clearly wrong.")
 
         # Extracted Claim JSON
-        st.subheader("📋 Extracted Claim")
+        st.subheader("Extracted Claim")
         st.json(result.get("claim", {}))
 
         # Evidence Details
-        st.subheader("📑 Evidence")
+        st.subheader("Evidence")
         evidence = result.get("evidence") or {}
         col1, col2, col3 = st.columns(3)
         col1.metric("Circular No", evidence.get("circular_no") or "None")
@@ -278,7 +600,7 @@ if verify_clicked:
                     )
 
         # Expander showing retrieved hits
-        with st.expander(f"🔍 Retrieved Evidence Hits ({len(hits)})"):
+        with st.expander(f"Retrieved Evidence Hits ({len(hits)})"):
             if hits:
                 for idx, hit in enumerate(hits, 1):
                     score = hit.get("score")
