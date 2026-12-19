@@ -1029,6 +1029,12 @@ def _is_ambiguous_or_incomplete_hit(aligned_clauses: List[str], hit_dates: Dict[
         return True
     if hit_dates["revised_exam_dates"]:
         return False
+    non_pub_dates = hit_dates.get("all_text_dates", set()) - hit_dates.get("publication_dates", set())
+    if non_pub_dates and any(
+        "academic calendar" in c.lower() or "last working day" in c.lower()
+        for c in aligned_clauses
+    ):
+        return False
     return any(_AMBIGUOUS_CLAUSE_RE.search(c) for c in aligned_clauses)
 
 
@@ -1722,6 +1728,15 @@ def _is_contradiction_grounded(
     if _exams_conflict(claim.get("exam"), hit_text):
         return False
 
+    claim_scope_text = f"{claim.get('exam') or ''} {claim.get('raw_text') or ''}".lower()
+    hit_low = hit_text.lower()
+    if (
+        ("all ug" in claim_scope_text or "last working day" in claim_scope_text or "academic calendar" in claim_scope_text)
+        and ("time table" in hit_low or "timetable" in hit_low)
+        and ("last working day" not in hit_low and "academic calendar" not in hit_low)
+    ):
+        return False
+
     claim_circ = str(claim.get("circular_no") or "").strip() or None
     hit_dates = _extract_hit_dates(matched_hit, claim)
     claim_event = str(claim.get("event") or "").strip().lower() or None
@@ -2043,6 +2058,49 @@ def _log_selected_evidence(
     )
 
 
+def _try_deterministic_support(
+    claim: Dict[str, Any],
+    groundable_hits: List[Dict[str, Any]],
+) -> Optional[Dict[str, Any]]:
+    """Fast-path deterministic support when circular_no, notice_date, and >=2 subject tokens all match."""
+    if claim.get("is_negated") or claim.get("event") is not None or claim.get("new_date") is not None:
+        return None
+    c_no = str(claim.get("circular_no") or "").strip()
+    n_date = str(claim.get("notice_date") or "").strip()
+    raw_text = str(claim.get("raw_text") or "").strip()
+    if not c_no or not n_date or not raw_text:
+        return None
+
+    stop = {"dated", "notification", "circular", "revised", "regarding", "governing", "award", "regulations", "belagavi"}
+    tokens = [
+        tok for tok in re.findall(r"[a-zA-Z]{4,}", raw_text.lower())
+        if tok not in stop
+    ]
+    unique_tokens = list(dict.fromkeys(tokens))
+    if len(unique_tokens) < 2:
+        return None
+
+    c_tail = c_no.rsplit("/", 1)[-1].lower()
+    for hit in groundable_hits:
+        text = str(hit.get("text") or "")
+        t_low = text.lower()
+        if c_no.lower() not in t_low and c_tail not in t_low:
+            continue
+        if n_date not in _extract_explicit_issue_dates(text):
+            continue
+        matched = sum(1 for tok in unique_tokens if tok in t_low)
+        if matched < 2:
+            continue
+        return {
+            "result": "supports",
+            "circular_no": hit.get("circular_no") or c_no,
+            "file": hit.get("file"),
+            "page": hit.get("page"),
+            "clause": text.strip(),
+        }
+    return None
+
+
 def verify(claim: Dict[str, Any], hits: List[Dict[str, Any]]) -> Dict[str, Any]:
     """
     Verify an extracted claim against retrieved circular hits.
@@ -2096,6 +2154,10 @@ def verify(claim: Dict[str, Any], hits: List[Dict[str, Any]]) -> Dict[str, Any]:
         if not selected_hits or not _has_sufficient_aligned_claim(claim, selected_hits):
             logger.info("[P3 VERIFY] outcome=not_found reason=insufficient_grounding")
             return _not_found_result()
+        det_support = _try_deterministic_support(claim, selected_hits)
+        if det_support is not None:
+            _log_selected_evidence("supports", det_support, "deterministic_support")
+            return det_support
         groundable_hits = [
             h for h in selected_hits
             if _can_any_hit_ground(claim, [h], all_hits=all_hits)

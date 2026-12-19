@@ -7695,3 +7695,65 @@ def test_diagnostic_logs_negated_and_unsupported(caplog, monkeypatch):
     assert any("reason=ambiguous_or_unsupported" in m for m in msgs)
 
 
+
+
+def test_bdesign_timetable_cannot_contradict_all_ug_academic_calendar():
+    claim = {
+        "event": "revised",
+        "exam": "I Semester of all UG programmes",
+        "new_date": "2027-01-09",
+        "circular_no": None,
+        "issuer": "VTU",
+        "notice_date": None,
+        "is_negated": False,
+        "raw_text": (
+            "VTU has revised the last working day of the I Semester of all UG "
+            "programmes for the academic year 2026-27 to 9 January 2027."
+        ),
+    }
+    hit = {
+        "text": (
+            "Visvesvaraya Technological University, Belagavi Draft TimeTable for "
+            "Eligible Students of B.Design.(Interior) [2026 Scheme - I Sem] "
+            "Examinations, Dec.2026/Jan.2027"
+        ),
+        "circular_no": "VTU/Exam/QPDS/CW(1)/2026-2027/1361",
+        "date": "2026-11-18",
+        "file": "2026-11_timetable_01.pdf",
+        "page": 6,
+    }
+    assert verifier._is_contradiction_grounded(claim, hit, hit["text"]) is False
+
+
+def test_genuine_academic_calendar_contradiction_still_grounded():
+    claim = {
+        "event": "revised",
+        "exam": "I Semester of all UG programmes",
+        "new_date": "2027-01-09",
+        "circular_no": None,
+        "issuer": "VTU",
+        "notice_date": None,
+        "is_negated": False,
+        "raw_text": (
+            "VTU has revised the last working day of the I Semester of all UG "
+            "programmes for the academic year 2026-27 to 9 January 2027."
+        ),
+    }
+    hit = {
+        "text": (
+            "VISVESVARAYA TECHNOLOGICAL UNIVERSITY "
+            "Subject: Revised-Tentative Academic Calendar for the I Semester of "
+            "all UG Programmes of VTU - Reg. "
+            "Last Working Day of the Semester 01.01.2027"
+        ),
+        "circular_no": "VTU/BGM/BoS/1st sem AC/2026-27/2465",
+        "date": "2026-08-17",
+        "file": "2465-1st-Sem-UG-Academic-Calendar-2026-27-1-2.pdf",
+        "page": 1,
+    }
+    assert (
+        verifier._is_contradiction_grounded(
+            claim, hit, "Last Working Day of the Semester 01.01.2027"
+        )
+        is True
+    )

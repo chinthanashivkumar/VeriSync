@@ -1,0 +1,27 @@
+{
+  "https://vtu.ac.in/wp-content/uploads/2023/12/4837.pdf": {
+    "file": "4837.pdf",
+    "sha256": "4357eb0fe0b5a6f45b13d250404a5289cd630ec6823859a5f7e77b15caa952fe",
+    "source": "corpus"
+  },
+  "https://vtu.ac.in/wp-content/uploads/2025/12/12B.pdf": {
+    "file": "12B.pdf",
+    "sha256": "e30d29acfdecaf0e8adb1656c7914111d3883f65cd75506b53ef42823ca0bea9",
+    "source": "corpus"
+  },
+  "https://vtu.ac.in/wp-content/uploads/2025/12/4707-AC-Revised-dates-of-7th-Exam-and-Commencement-of-8th-Sem.pdf": {
+    "file": "2025-08_postponement_changed_01.pdf",
+    "sha256": "d156843236981e5898b58423f6823a8b98185596a665802dfc9a4d6370616a16",
+    "source": "corpus"
+  },
+  "https://vtu.ac.in/wp-content/uploads/2026/08/2465-1st-Sem-UG-Academic-Calendar-2026-27-1-2.pdf": {
+    "file": "2026-07_other_01.pdf",
+    "sha256": "076b69399e7565147df30073f65173a7e781f020f7b2d052b5fd9900806e71bc",
+    "source": "corpus"
+  },
+  "https://vtu.ac.in/wp-content/uploads/2026/10/409.-Revised-Minor-Degree-Regulation-notification-SH.pdf": "409.-Revised-Minor-Degree-Regulation-notification-SH.pdf",
+  "https://vtu.ac.in/wp-content/uploads/2026/10/Circular-10082026165551.pdf": {
+    "file": "Circular-10082026165551.pdf",
+    "source_url": "https://vtu.ac.in/2026/10/41720/"
+  }
+}
