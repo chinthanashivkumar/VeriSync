@@ -2,6 +2,7 @@
 VeriSync Streamlit Application.
 Web interface to verify forwarded VTU notices.
 """
+import hashlib
 import os
 import streamlit as st
 
@@ -13,6 +14,7 @@ if os.path.isdir(_HF_CACHE_DIR):
 
 from core import llm
 from core.pipeline import verify_notice
+from core.screenshot_ocr import extract_text_from_screenshot
 
 st.set_page_config(
     page_title="VeriSync - VTU Notice Verifier",
@@ -42,7 +44,7 @@ _init_llm_warmup()
 
 st.title("VeriSync: Is this VTU notice real?")
 st.write(
-    "Paste forwarded VTU circular text or WhatsApp message below to verify its authenticity against official circulars."
+    "Paste forwarded VTU circular text or WhatsApp message below, or upload a screenshot to extract text for review."
 )
 
 with st.sidebar:
@@ -60,11 +62,49 @@ with st.sidebar:
     )
     st.caption("Prototype. Checks against collected VTU circulars only.")
 
-# Manage input in session_state for example buttons and Clear button
+# Manage input in session_state for example buttons, Clear button, and screenshot OCR
 if "notice_text" not in st.session_state:
     st.session_state["notice_text"] = (
         "VTU Notification: 3rd sem examinations scheduled from 5th Dec are postponed to 12th Dec 2026."
     )
+if "last_screenshot_sig" not in st.session_state:
+    st.session_state["last_screenshot_sig"] = None
+if "ocr_error" not in st.session_state:
+    st.session_state["ocr_error"] = None
+if "ocr_warnings" not in st.session_state:
+    st.session_state["ocr_warnings"] = []
+
+# Screenshot upload (PNG, JPG, JPEG) -> OCR fills notice_text for manual review
+uploaded_file = st.file_uploader(
+    "Upload a notice screenshot (optional):",
+    type=["png", "jpg", "jpeg"],
+    help="Supported formats: PNG, JPG, JPEG. Extracted text will be placed in the box below for you to review and edit before verifying.",
+)
+
+if uploaded_file is None:
+    st.session_state["last_screenshot_sig"] = None
+    st.session_state["ocr_error"] = None
+    st.session_state["ocr_warnings"] = []
+else:
+    image_bytes = uploaded_file.getvalue()
+    sig = f"{uploaded_file.name}:{len(image_bytes)}:{hashlib.sha256(image_bytes).hexdigest()}"
+    if sig != st.session_state["last_screenshot_sig"]:
+        with st.spinner("Extracting text from screenshot..."):
+            ocr_result = extract_text_from_screenshot(image_bytes, filename=uploaded_file.name)
+        st.session_state["last_screenshot_sig"] = sig
+        if ocr_result["ok"]:
+            st.session_state["notice_text"] = ocr_result["text"]
+            st.session_state["ocr_error"] = None
+            st.session_state["ocr_warnings"] = ocr_result.get("warnings", [])
+        else:
+            st.session_state["ocr_error"] = ocr_result.get("error") or "Failed to read screenshot."
+            st.session_state["ocr_warnings"] = []
+
+if st.session_state["ocr_error"]:
+    st.error(f"⚠️ Screenshot OCR Error: {st.session_state['ocr_error']} You can still type or paste the notice text below.")
+
+for warn in st.session_state["ocr_warnings"]:
+    st.warning(f"⚠️ {warn}")
 
 
 def _clear_notice() -> None:
@@ -93,12 +133,12 @@ with col_ex3:
             "are auto-promoted! Circular ABC-123 dated 01.01.1980."
         )
 
-# Text area input
+# Text area input (bound to session_state["notice_text"] so edits persist)
 message = st.text_area(
     "Forwarded Notice Text:",
-    height=150,
     key="notice_text",
-    help="Paste the full text of the forwarded notice or circular excerpt.",
+    height=150,
+    help="Paste the full text of the forwarded notice or circular excerpt, or review/edit text extracted from a screenshot.",
 )
 
 col_verify, col_clear = st.columns([3, 1])
