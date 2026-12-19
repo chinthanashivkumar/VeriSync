@@ -3,6 +3,7 @@
 import httpx
 
 from core.official_source_checker import (
+    clear_discovery_cache,
     discover_official_candidates,
     extract_candidates_from_html,
     is_approved_vtu_url,
@@ -466,3 +467,276 @@ def test_framing_verbs_stripped_from_natural_language_search_query():
     urls = build_wp_search_urls(claim)
     assert urls[0] == "https://vtu.ac.in/?s=constitution+verification+research+advisory+committee"
     assert urls[1] == "https://vtu.ac.in/?s=668"
+
+
+def test_discover_official_candidates_checks_all_posts_without_early_stop():
+    search_html = """
+    <html><body>
+      <article><h2><a href="https://vtu.ac.in/2026/08/41244/">Academic Calendar I Semester UG Programmes</a></h2></article>
+      <article><h2><a href="https://vtu.ac.in/2026/12/42000/">Revised Academic Calendar I Semester UG Programmes</a></h2></article>
+    </body></html>
+    """
+    aug_post_html = """
+    <html><body>
+      <a href="https://vtu.ac.in/wp-content/uploads/2026/08/aug-calendar.pdf">Academic Calendar I Semester UG Programmes</a>
+    </body></html>
+    """
+    dec_post_html = """
+    <html><body>
+      <a href="https://vtu.ac.in/wp-content/uploads/2026/12/dec-revised-calendar.pdf">Revised Academic Calendar I Semester UG Programmes</a>
+    </body></html>
+    """
+    visited = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        visited.append(url)
+        if "?s=" in url:
+            return httpx.Response(200, text=search_html)
+        if url.rstrip("/") == "https://vtu.ac.in/2026/08/41244":
+            return httpx.Response(200, text=aug_post_html)
+        if url.rstrip("/") == "https://vtu.ac.in/2026/12/42000":
+            return httpx.Response(200, text=dec_post_html)
+        return httpx.Response(404, text="")
+
+    client = httpx.Client(transport=httpx.MockTransport(handler))
+    claim = {
+        "event": "revised",
+        "exam": "I Semester UG programmes",
+        "raw_text": "VTU Academic Calendar I Semester UG programmes",
+    }
+    try:
+        cands = discover_official_candidates(
+            claim,
+            category_urls=[],
+            client=client,
+            sleep_fn=lambda _: None,
+            max_post_pages=3,
+        )
+    finally:
+        client.close()
+
+    assert any("/2026/08/41244" in u for u in visited)
+    assert any("/2026/12/42000" in u for u in visited)
+    assert len(cands) == 2
+    assert cands[0]["pdf_url"] == "https://vtu.ac.in/wp-content/uploads/2026/12/dec-revised-calendar.pdf"
+    assert cands[0]["source_url"] == "https://vtu.ac.in/2026/12/42000/"
+
+
+def test_match_candidates_prefers_december_over_august_and_revised_over_non_revised():
+    claim = {"event": "academic calendar", "exam": "I Semester UG programmes"}
+    cands = [
+        {
+            "title": "Academic Calendar I Semester UG Programmes",
+            "date": None,
+            "pdf_url": "https://vtu.ac.in/wp-content/uploads/2026/08/cal.pdf",
+            "source_url": "https://vtu.ac.in/2026/08/41244/",
+        },
+        {
+            "title": "Academic Calendar I Semester UG Programmes",
+            "date": None,
+            "pdf_url": "https://vtu.ac.in/wp-content/uploads/2026/12/cal.pdf",
+            "source_url": "https://vtu.ac.in/2026/12/41999/",
+        },
+        {
+            "title": "Revised Academic Calendar I Semester UG Programmes",
+            "date": None,
+            "pdf_url": "https://vtu.ac.in/wp-content/uploads/2026/12/cal-rev.pdf",
+            "source_url": "https://vtu.ac.in/2026/12/42000/",
+        },
+    ]
+    matched = match_candidates(claim, cands)
+    assert [c["pdf_url"] for c in matched] == [
+        "https://vtu.ac.in/wp-content/uploads/2026/12/cal-rev.pdf",
+        "https://vtu.ac.in/wp-content/uploads/2026/12/cal.pdf",
+        "https://vtu.ac.in/wp-content/uploads/2026/08/cal.pdf",
+    ]
+
+
+def test_match_candidates_uses_latest_date_across_pdf_url_and_source_url_and_preserves_provenance():
+    claim = {"event": "academic calendar", "exam": "I Semester UG programmes"}
+    cand_a = {
+        "title": "Academic Calendar I Semester UG Programmes",
+        "date": None,
+        "pdf_url": "https://vtu.ac.in/wp-content/uploads/2026/08/old-upload.pdf",
+        "source_url": "https://vtu.ac.in/2026/12/42000/",
+    }
+    cand_b = {
+        "title": "Academic Calendar I Semester UG Programmes",
+        "date": None,
+        "pdf_url": "https://vtu.ac.in/wp-content/uploads/2026/09/mid-upload.pdf",
+        "source_url": "https://vtu.ac.in/2026/08/41244/",
+    }
+    matched = match_candidates(claim, [cand_b, cand_a])
+    assert len(matched) == 2
+    assert matched[0]["source_url"] == "https://vtu.ac.in/2026/12/42000/"
+    assert matched[0]["pdf_url"] == "https://vtu.ac.in/wp-content/uploads/2026/08/old-upload.pdf"
+    assert matched[1]["source_url"] == "https://vtu.ac.in/2026/08/41244/"
+    assert matched[1]["pdf_url"] == "https://vtu.ac.in/wp-content/uploads/2026/09/mid-upload.pdf"
+
+
+def test_build_wp_search_urls_includes_raw_text_subject_queries():
+    from core.official_source_checker import build_wp_search_urls
+
+    claim = {
+        "event": "revised",
+        "exam": "I Semester of all UG programmes",
+        "new_date": "2027-01-09",
+        "circular_no": None,
+        "raw_text": (
+            "VTU has revised the last working day of the I Semester of all UG "
+            "programmes for the academic year 2026-27 to 9 January 2027."
+        ),
+    }
+    urls = build_wp_search_urls(claim)
+    assert len(urls) == 4
+    assert urls[0] == "https://vtu.ac.in/?s=revised+semester+all+programmes"
+    assert "https://vtu.ac.in/?s=I+Semester+UG+academic+calendar+2026-27" in urls
+    assert "https://vtu.ac.in/?s=last+working+day+I+Semester+UG" in urls
+    assert "https://vtu.ac.in/?s=revised+academic+calendar+UG+2026-27" in urls
+
+
+def test_discover_official_candidates_finds_december_revised_across_multiple_search_queries():
+    clear_discovery_cache()
+    q1_html = """
+    <html><body>
+      <article><h2><a href="https://vtu.ac.in/2026/08/41244/">Academic Calendar I Semester UG Programmes</a></h2></article>
+    </body></html>
+    """
+    q2_html = """
+    <html><body>
+      <article><h2><a href="https://vtu.ac.in/2026/12/42000/">Revised Academic Calendar I Semester UG Programmes</a></h2></article>
+    </body></html>
+    """
+    aug_post = '<html><body><a href="https://vtu.ac.in/wp-content/uploads/2026/08/aug.pdf">Academic Calendar I Semester UG Programmes</a></body></html>'
+    dec_post = '<html><body><a href="https://vtu.ac.in/wp-content/uploads/2026/12/dec.pdf">Revised Academic Calendar I Semester UG Programmes</a></body></html>'
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        if "revised+semester+all+programmes" in url:
+            return httpx.Response(200, text=q1_html)
+        if "I+Semester+UG+academic+calendar" in url:
+            return httpx.Response(200, text=q2_html)
+        if "?s=" in url:
+            return httpx.Response(200, text="<html><body></body></html>")
+        if url.rstrip("/") == "https://vtu.ac.in/2026/08/41244":
+            return httpx.Response(200, text=aug_post)
+        if url.rstrip("/") == "https://vtu.ac.in/2026/12/42000":
+            return httpx.Response(200, text=dec_post)
+        return httpx.Response(404, text="")
+
+    client = httpx.Client(transport=httpx.MockTransport(handler))
+    claim = {
+        "event": "revised",
+        "exam": "I Semester of all UG programmes",
+        "raw_text": "VTU has revised the last working day of the I Semester of all UG programmes for the academic year 2026-27 to 9 January 2027.",
+    }
+    try:
+        cands = discover_official_candidates(
+            claim, category_urls=[], client=client, sleep_fn=lambda _: None
+        )
+    finally:
+        client.close()
+
+    assert len(cands) == 2
+    assert cands[0]["pdf_url"] == "https://vtu.ac.in/wp-content/uploads/2026/12/dec.pdf"
+    assert cands[0]["source_url"] == "https://vtu.ac.in/2026/12/42000/"
+
+
+def test_match_candidates_ranks_i_sem_ug_above_other_sem_and_pg():
+    claim = {
+        "event": "revised",
+        "exam": "I Semester of all UG programmes",
+        "raw_text": "VTU revised academic calendar I Semester UG programmes 2026-27",
+    }
+    cands = [
+        {
+            "title": "Revised Academic Calendar for II semester of all PG programmes",
+            "date": None,
+            "pdf_url": "https://vtu.ac.in/wp-content/uploads/2026/12/pg-ii.pdf",
+            "source_url": "https://vtu.ac.in/2026/12/50001/",
+        },
+        {
+            "title": "Revised Academic Calendar for II, IV & VI Semester of all UG programmes",
+            "date": None,
+            "pdf_url": "https://vtu.ac.in/wp-content/uploads/2026/12/ug-even.pdf",
+            "source_url": "https://vtu.ac.in/2026/12/50002/",
+        },
+        {
+            "title": "Revised Academic Calendar for the I Semester of all UG Programmes",
+            "date": None,
+            "pdf_url": "https://vtu.ac.in/wp-content/uploads/2026/08/ug-i.pdf",
+            "source_url": "https://vtu.ac.in/2026/08/41244/",
+        },
+    ]
+    matched = match_candidates(claim, cands)
+    assert [c["pdf_url"] for c in matched] == [
+        "https://vtu.ac.in/wp-content/uploads/2026/08/ug-i.pdf",
+        "https://vtu.ac.in/wp-content/uploads/2026/12/ug-even.pdf",
+        "https://vtu.ac.in/wp-content/uploads/2026/12/pg-ii.pdf",
+    ]
+
+
+def test_discover_official_candidates_deduplicates_post_urls_across_queries():
+    clear_discovery_cache()
+    search_html = """
+    <html><body>
+      <article><h2><a href="https://vtu.ac.in/2026/12/42000/">Revised Academic Calendar I Semester UG Programmes</a></h2></article>
+    </body></html>
+    """
+    post_html = '<html><body><a href="https://vtu.ac.in/wp-content/uploads/2026/12/dec.pdf">Revised Academic Calendar I Semester UG Programmes</a></body></html>'
+    post_fetches = 0
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal post_fetches
+        url = str(request.url)
+        if "?s=" in url:
+            return httpx.Response(200, text=search_html)
+        if url.rstrip("/") == "https://vtu.ac.in/2026/12/42000":
+            post_fetches += 1
+            return httpx.Response(200, text=post_html)
+        return httpx.Response(404, text="")
+
+    client = httpx.Client(transport=httpx.MockTransport(handler))
+    claim = {
+        "event": "revised",
+        "exam": "I Semester of all UG programmes",
+        "raw_text": "VTU has revised the last working day of the I Semester of all UG programmes for the academic year 2026-27 to 9 January 2027.",
+    }
+    try:
+        cands = discover_official_candidates(
+            claim, category_urls=[], client=client, sleep_fn=lambda _: None
+        )
+    finally:
+        client.close()
+
+    assert post_fetches == 1
+    assert len(cands) == 1
+
+
+def test_discover_official_candidates_respects_discovery_budget():
+    clear_discovery_cache()
+    now = [0.0]
+    requested = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requested.append(str(request.url))
+        now[0] += 15.0  # Simulate 15s per request
+        return httpx.Response(200, text='<a href="https://vtu.ac.in/en/category/examination/page/2/">Next</a>')
+
+    client = httpx.Client(transport=httpx.MockTransport(handler))
+    try:
+        res = discover_official_candidates(
+            {"circular_no": "VTU/2026/999"},
+            category_urls=("https://vtu.ac.in/en/category/examination/",),
+            client=client,
+            sleep_fn=lambda _: None,
+            clock_fn=lambda: now[0],
+            discovery_budget_seconds=20.0,
+        )
+    finally:
+        client.close()
+
+    assert res == []
+    # 1st WP search (15s) + 1st archive page (30s >= 20s) -> stops early
+    assert len(requested) <= 2

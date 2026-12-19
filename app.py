@@ -162,6 +162,8 @@ if verify_clicked:
             st.warning("### Verdict: UNVERIFIED\nNo official circular found to confirm this claim, or suspicious elements detected.")
 
         # Plain-English sentence built only from verdict and evidence.circular_no
+        evidence = result.get("evidence") or {}
+        cited_circular = evidence.get("circular_no")
         if verdict == "Verified":
             if cited_circular:
                 st.write(f"The claim matches the cited circular ({cited_circular}).")
@@ -195,6 +197,7 @@ if verify_clicked:
 
         # Evidence Details
         st.subheader("📑 Evidence")
+        evidence = result.get("evidence") or {}
         col1, col2, col3 = st.columns(3)
         col1.metric("Circular No", evidence.get("circular_no") or "None")
         col2.metric("Source File", evidence.get("file") or "None")

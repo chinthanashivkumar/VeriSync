@@ -599,3 +599,457 @@ def test_rac_668_ocr_date_supports_without_tier3(tmp_path, monkeypatch):
     assert prov["official_source_url"] == post_url
     assert prov["official_pdf_url"] == url
     assert prov["official_page"] == 1
+
+
+def test_tier2_verified_pdf_not_reverified_in_tier3(tmp_path, monkeypatch):
+    import json
+    from core.official_verification import verify_with_official_fallback
+
+    pdf_path = tmp_path / "cached.pdf"
+    pdf_path.write_bytes(b"%PDF-1.4\n%fake")
+    url = "https://vtu.ac.in/wp-content/uploads/2026/12/cached.pdf"
+    (tmp_path / ".manifest.json").write_text(
+        json.dumps({url: {"filename": "cached.pdf", "pdf_url": url, "source_url": "https://vtu.ac.in/2026/12/1/"}}),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(
+        "core.official_verification._load_manifest",
+        lambda d: {url: {"filename": "cached.pdf", "pdf_url": url, "source_url": "https://vtu.ac.in/2026/12/1/"}},
+    )
+    monkeypatch.setattr(
+        "core.official_verification._resolve_manifest_entry",
+        lambda *a, **kw: pdf_path,
+    )
+    monkeypatch.setattr(
+        "core.official_verification._parse_pdf_cached",
+        lambda p: [{"page": 1, "text": "Cached official text"}],
+    )
+    monkeypatch.setattr(
+        "core.official_verification._build_hits",
+        lambda *a, **kw: [{"file": "cached.pdf", "page": 1, "text": "Cached official text"}],
+    )
+
+    fetch_calls = []
+    res, prov = verify_with_official_fallback(
+        {"circular_no": "VTU/2026/1"},
+        [],
+        discover_fn=lambda c: [{"pdf_url": url, "source_url": "https://vtu.ac.in/2026/12/1/"}],
+        fetch_fn=lambda u, **kw: (fetch_calls.append(u), [])[1],
+        verify_fn=lambda c, h: {"result": "not_found", "circular_no": None, "file": None, "page": None, "clause": None},
+        official_dir=tmp_path,
+    )
+    assert res["result"] == "not_found"
+    assert fetch_calls == []
+
+
+def test_tier2_unexpected_result_allows_tier3_retry(tmp_path, monkeypatch):
+    import json
+    from core.official_verification import verify_with_official_fallback
+
+    pdf_path = tmp_path / "cached.pdf"
+    pdf_path.write_bytes(b"%PDF-1.4\n%fake")
+    url = "https://vtu.ac.in/wp-content/uploads/2026/12/cached.pdf"
+    (tmp_path / ".manifest.json").write_text(
+        json.dumps({url: {"filename": "cached.pdf", "pdf_url": url, "source_url": "https://vtu.ac.in/2026/12/1/"}}),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(
+        "core.official_verification._load_manifest",
+        lambda d: {url: {"filename": "cached.pdf", "pdf_url": url, "source_url": "https://vtu.ac.in/2026/12/1/"}},
+    )
+    monkeypatch.setattr(
+        "core.official_verification._resolve_manifest_entry",
+        lambda *a, **kw: pdf_path,
+    )
+    monkeypatch.setattr(
+        "core.official_verification._parse_pdf_cached",
+        lambda p: [{"page": 1, "text": "Cached official text"}],
+    )
+    monkeypatch.setattr(
+        "core.official_verification._build_hits",
+        lambda *a, **kw: [{"file": "cached.pdf", "page": 1, "text": "Cached official text"}],
+    )
+
+    calls = {"n": 0}
+    def fake_verify(c, h):
+        calls["n"] += 1
+        if calls["n"] == 2:  # Tier 2
+            return {"result": "error", "circular_no": None, "file": None, "page": None, "clause": None}
+        if calls["n"] == 3:  # Tier 3 retry
+            return {"result": "supports", "circular_no": "VTU/2026/1", "file": "cached.pdf", "page": 1, "clause": "OK"}
+        return {"result": "not_found", "circular_no": None, "file": None, "page": None, "clause": None}
+
+    res, prov = verify_with_official_fallback(
+        {"circular_no": "VTU/2026/1"},
+        [],
+        discover_fn=lambda c: [{"pdf_url": url, "source_url": "https://vtu.ac.in/2026/12/1/"}],
+        fetch_fn=lambda u, **kw: [{"file": "cached.pdf", "page": 1, "text": "OK"}],
+        verify_fn=fake_verify,
+        official_dir=tmp_path,
+    )
+    assert res["result"] == "supports"
+    assert prov["used_official_fallback"] is True
+
+
+def test_tier2_missing_pdf_not_skipped_in_tier3(tmp_path):
+    import json
+    from core.official_verification import verify_with_official_fallback
+
+    url = "https://vtu.ac.in/wp-content/uploads/2026/12/missing.pdf"
+    (tmp_path / ".manifest.json").write_text(
+        json.dumps({url: {"filename": "missing.pdf", "pdf_url": url}}),
+        encoding="utf-8",
+    )
+    fetch_calls = []
+    res, _ = verify_with_official_fallback(
+        {"circular_no": "VTU/2026/2"},
+        [],
+        discover_fn=lambda c: [{"pdf_url": url}],
+        fetch_fn=lambda u, **kw: (fetch_calls.append(u), [])[1],
+        verify_fn=lambda c, h: {"result": "not_found", "circular_no": None, "file": None, "page": None, "clause": None},
+        official_dir=tmp_path,
+    )
+    assert res["result"] == "not_found"
+    assert fetch_calls == [url]
+
+
+def test_tier2_parse_failure_not_skipped_in_tier3(tmp_path, monkeypatch):
+    import json
+    from core.official_verification import verify_with_official_fallback
+
+    pdf_path = tmp_path / "bad.pdf"
+    pdf_path.write_bytes(b"%PDF-1.4\n%bad")
+    url = "https://vtu.ac.in/wp-content/uploads/2026/12/bad.pdf"
+    (tmp_path / ".manifest.json").write_text(
+        json.dumps({url: {"filename": "bad.pdf", "pdf_url": url}}),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(
+        "core.official_verification._parse_pdf_cached",
+        lambda p: (_ for _ in ()).throw(RuntimeError("corrupt")),
+    )
+    fetch_calls = []
+    verify_with_official_fallback(
+        {"circular_no": "VTU/2026/3"},
+        [],
+        discover_fn=lambda c: [{"pdf_url": url}],
+        fetch_fn=lambda u, **kw: (fetch_calls.append(u), [])[1],
+        verify_fn=lambda c, h: {"result": "not_found", "circular_no": None, "file": None, "page": None, "clause": None},
+        official_dir=tmp_path,
+    )
+    assert fetch_calls == [url]
+
+
+def test_tier2_verify_exception_not_skipped_in_tier3(tmp_path, monkeypatch):
+    import json
+    from core.official_verification import verify_with_official_fallback
+
+    pdf_path = tmp_path / "exc.pdf"
+    pdf_path.write_bytes(b"%PDF-1.4\n%ok")
+    url = "https://vtu.ac.in/wp-content/uploads/2026/12/exc.pdf"
+    (tmp_path / ".manifest.json").write_text(
+        json.dumps({url: {"filename": "exc.pdf", "pdf_url": url}}),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(
+        "core.official_verification._load_manifest",
+        lambda d: {url: {"filename": "exc.pdf", "pdf_url": url}},
+    )
+    monkeypatch.setattr(
+        "core.official_verification._resolve_manifest_entry",
+        lambda *a, **kw: pdf_path,
+    )
+    monkeypatch.setattr(
+        "core.official_verification._parse_pdf_cached",
+        lambda p: [{"page": 1, "text": "Text"}],
+    )
+    monkeypatch.setattr(
+        "core.official_verification._build_hits",
+        lambda *a, **kw: [{"file": "exc.pdf", "page": 1, "text": "Text"}],
+    )
+    calls = {"n": 0}
+    fetch_calls = []
+
+    def fake_verify(c, h):
+        calls["n"] += 1
+        if calls["n"] == 2:
+            raise RuntimeError("ollama timeout")
+        return {"result": "not_found", "circular_no": None, "file": None, "page": None, "clause": None}
+
+    verify_with_official_fallback(
+        {"circular_no": "VTU/2026/4"},
+        [],
+        discover_fn=lambda c: [{"pdf_url": url}],
+        fetch_fn=lambda u, **kw: (fetch_calls.append(u), [{"file": "exc.pdf", "page": 1, "text": "Text"}])[1],
+        verify_fn=fake_verify,
+        official_dir=tmp_path,
+    )
+    assert fetch_calls == [url]
+
+
+def test_equivalent_urls_deduplicated_and_distinct_queries_preserved(tmp_path):
+    from core.official_verification import verify_with_official_fallback
+
+    cands = [
+        {"pdf_url": "HTTPS://VTU.AC.IN/wp-content/uploads/2026/12/a.pdf?id=1"},
+        {"pdf_url": "https://vtu.ac.in/wp-content/uploads/2026/12/a.pdf?id=1#page=2"},
+        {"pdf_url": "https://vtu.ac.in/wp-content/uploads/2026/12/a.pdf?id=2"},
+    ]
+    fetch_calls = []
+    verify_with_official_fallback(
+        {"circular_no": "VTU/2026/5"},
+        [],
+        discover_fn=lambda c: cands,
+        fetch_fn=lambda u, **kw: (fetch_calls.append(u), [])[1],
+        verify_fn=lambda c, h: {"result": "not_found", "circular_no": None, "file": None, "page": None, "clause": None},
+        official_dir=tmp_path,
+    )
+    assert fetch_calls == [
+        "HTTPS://VTU.AC.IN/wp-content/uploads/2026/12/a.pdf?id=1",
+        "https://vtu.ac.in/wp-content/uploads/2026/12/a.pdf?id=2",
+    ]
+
+
+def test_tier3_three_candidate_limit_enforced(tmp_path):
+    from core.official_verification import verify_with_official_fallback
+
+    cands = [
+        {"pdf_url": f"https://vtu.ac.in/wp-content/uploads/2026/12/{i}.pdf"}
+        for i in range(5)
+    ]
+    fetch_calls = []
+    verify_with_official_fallback(
+        {"circular_no": "VTU/2026/6"},
+        [],
+        discover_fn=lambda c: cands,
+        fetch_fn=lambda u, **kw: (fetch_calls.append(u), [])[1],
+        verify_fn=lambda c, h: {"result": "not_found", "circular_no": None, "file": None, "page": None, "clause": None},
+        official_dir=tmp_path,
+    )
+    assert len(fetch_calls) == 3
+
+
+def test_tier3_not_found_candidate_not_persisted_to_permanent_cache(tmp_path, monkeypatch):
+    from core import official_verification
+
+    seen_cache_dirs = []
+
+    def fake_dl(pdf_url, circular_no=None, date=None, cache_dir=None, source_url=None, **kw):
+        seen_cache_dirs.append(cache_dir)
+        return [{"file": "irrelevant.pdf", "page": 1, "text": "Irrelevant"}]
+
+    monkeypatch.setattr(official_verification, "download_and_parse_official_pdf", fake_dl)
+    res, prov = official_verification.verify_with_official_fallback(
+        {"circular_no": "VTU/2026/99"},
+        [],
+        discover_fn=lambda c: [{"pdf_url": "https://vtu.ac.in/wp-content/uploads/2026/12/irrelevant.pdf"}],
+        fetch_fn=fake_dl,
+        verify_fn=lambda c, h: {"result": "not_found", "circular_no": None, "file": None, "page": None, "clause": None},
+        official_dir=tmp_path,
+    )
+    assert res["result"] == "not_found"
+    assert len(seen_cache_dirs) == 1
+    assert seen_cache_dirs[0] != tmp_path
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_tier3_verified_candidate_persisted_to_permanent_cache(tmp_path, monkeypatch):
+    from core import official_verification
+
+    seen_cache_dirs = []
+
+    def fake_dl(pdf_url, circular_no=None, date=None, cache_dir=None, source_url=None, **kw):
+        seen_cache_dirs.append(cache_dir)
+        return [{"file": "verified.pdf", "page": 1, "text": "Verified"}]
+
+    monkeypatch.setattr(official_verification, "download_and_parse_official_pdf", fake_dl)
+
+    def fake_verify(c, h):
+        if h and h[0].get("file") == "verified.pdf":
+            return {"result": "supports", "circular_no": "VTU/2026/100", "file": "verified.pdf", "page": 1, "clause": "Verified"}
+        return {"result": "not_found", "circular_no": None, "file": None, "page": None, "clause": None}
+
+    res, prov = official_verification.verify_with_official_fallback(
+        {"circular_no": "VTU/2026/100"},
+        [],
+        discover_fn=lambda c: [{"pdf_url": "https://vtu.ac.in/wp-content/uploads/2026/12/verified.pdf", "source_url": "https://vtu.ac.in/2026/12/100/"}],
+        fetch_fn=fake_dl,
+        verify_fn=fake_verify,
+        official_dir=tmp_path,
+    )
+    assert res["result"] == "supports"
+    assert prov["used_official_fallback"] is True
+    assert len(seen_cache_dirs) == 2
+    assert seen_cache_dirs[0] != tmp_path
+    assert seen_cache_dirs[1] == tmp_path
+
+
+def test_parse_pdf_cached_rejects_mismatched_sha256_and_falls_back(tmp_path, monkeypatch):
+    import json
+    from core import official_verification
+
+    corpus_dir = tmp_path / "data" / "circulars"
+    corpus_dir.mkdir(parents=True)
+    parsed_dir = tmp_path / "store" / "parsed"
+    parsed_dir.mkdir(parents=True)
+
+    pdf_path = corpus_dir / "sample.pdf"
+    pdf_path.write_bytes(b"%PDF-1.4\nactual content")
+    (parsed_dir / "sample.json").write_text(
+        json.dumps({"pdf_sha256": "0" * 64, "pages": [{"page": 1, "text": "Stale"}]}),
+        encoding="utf-8",
+    )
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(official_verification, "DEFAULT_CORPUS_DIR", corpus_dir)
+    official_verification._PARSED_PDF_CACHE.clear()
+    parse_calls = []
+    monkeypatch.setattr(
+        official_verification,
+        "parse_pdf",
+        lambda p: (parse_calls.append(p), [{"page": 1, "text": "Fresh"}])[1],
+    )
+
+    pages = official_verification._parse_pdf_cached(pdf_path)
+    assert parse_calls == [pdf_path]
+    assert pages == [{"page": 1, "text": "Fresh"}]
+
+
+def test_parse_pdf_cached_rejects_corrupt_json_and_falls_back(tmp_path, monkeypatch):
+    from core import official_verification
+
+    corpus_dir = tmp_path / "data" / "circulars"
+    corpus_dir.mkdir(parents=True)
+    parsed_dir = tmp_path / "store" / "parsed"
+    parsed_dir.mkdir(parents=True)
+
+    pdf_path = corpus_dir / "corrupt.pdf"
+    pdf_path.write_bytes(b"%PDF-1.4\ncontent")
+    (parsed_dir / "corrupt.json").write_text("{not valid json", encoding="utf-8")
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(official_verification, "DEFAULT_CORPUS_DIR", corpus_dir)
+    official_verification._PARSED_PDF_CACHE.clear()
+    parse_calls = []
+    monkeypatch.setattr(
+        official_verification,
+        "parse_pdf",
+        lambda p: (parse_calls.append(p), [{"page": 1, "text": "Parsed"}])[1],
+    )
+
+    pages = official_verification._parse_pdf_cached(pdf_path)
+    assert parse_calls == [pdf_path]
+    assert pages == [{"page": 1, "text": "Parsed"}]
+
+
+def test_parse_pdf_cached_reuses_valid_hash_backed_cache(tmp_path, monkeypatch):
+    import hashlib
+    import json
+    from core import official_verification
+
+    corpus_dir = tmp_path / "data" / "circulars"
+    corpus_dir.mkdir(parents=True)
+    parsed_dir = tmp_path / "store" / "parsed"
+    parsed_dir.mkdir(parents=True)
+
+    pdf_path = corpus_dir / "valid.pdf"
+    pdf_bytes = b"%PDF-1.4\nvalid content"
+    pdf_path.write_bytes(pdf_bytes)
+    sha = hashlib.sha256(pdf_bytes).hexdigest()
+    (parsed_dir / "valid.json").write_text(
+        json.dumps({"pdf_sha256": sha, "pages": [{"page": 1, "text": "Cached"}]}),
+        encoding="utf-8",
+    )
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(official_verification, "DEFAULT_CORPUS_DIR", corpus_dir)
+    official_verification._PARSED_PDF_CACHE.clear()
+    parse_calls = []
+    monkeypatch.setattr(official_verification, "parse_pdf", lambda p: (parse_calls.append(p), [])[1])
+
+    pages = official_verification._parse_pdf_cached(pdf_path)
+    assert parse_calls == []
+    assert pages == [{"page": 1, "text": "Cached"}]
+
+
+def test_parse_pdf_cached_migrates_legacy_list_and_reuses_on_second_call(tmp_path, monkeypatch):
+    import hashlib
+    import json
+    from core import official_verification
+
+    corpus_dir = tmp_path / "data" / "circulars"
+    corpus_dir.mkdir(parents=True)
+    parsed_dir = tmp_path / "store" / "parsed"
+    parsed_dir.mkdir(parents=True)
+
+    pdf_path = corpus_dir / "legacy.pdf"
+    pdf_bytes = b"%PDF-1.4\nlegacy content"
+    pdf_path.write_bytes(pdf_bytes)
+    expected_sha = hashlib.sha256(pdf_bytes).hexdigest()
+    (parsed_dir / "legacy.json").write_text(
+        json.dumps([{"page": 1, "text": "Legacy"}]),
+        encoding="utf-8",
+    )
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(official_verification, "DEFAULT_CORPUS_DIR", corpus_dir)
+    official_verification._PARSED_PDF_CACHE.clear()
+    parse_calls = []
+    monkeypatch.setattr(
+        official_verification,
+        "parse_pdf",
+        lambda p: (parse_calls.append(p), [{"page": 1, "text": "Migrated"}])[1],
+    )
+
+    pages1 = official_verification._parse_pdf_cached(pdf_path)
+    assert parse_calls == [pdf_path]
+    assert pages1 == [{"page": 1, "text": "Migrated"}]
+
+    migrated = json.loads((parsed_dir / "legacy.json").read_text(encoding="utf-8"))
+    assert migrated["pdf_sha256"] == expected_sha
+    assert migrated["pages"] == [{"page": 1, "text": "Migrated"}]
+
+    official_verification._PARSED_PDF_CACHE.clear()
+    pages2 = official_verification._parse_pdf_cached(pdf_path)
+    assert parse_calls == [pdf_path]  # Not reparsed on second call
+    assert pages2 == [{"page": 1, "text": "Migrated"}]
+
+
+def test_parse_pdf_cached_reparses_when_pdf_modified_or_hash_missing(tmp_path, monkeypatch):
+    import hashlib
+    import json
+    from core import official_verification
+
+    corpus_dir = tmp_path / "data" / "circulars"
+    corpus_dir.mkdir(parents=True)
+    parsed_dir = tmp_path / "store" / "parsed"
+    parsed_dir.mkdir(parents=True)
+
+    pdf_path = corpus_dir / "mod.pdf"
+    pdf_path.write_bytes(b"%PDF-1.4\nv1")
+    # Missing hash
+    (parsed_dir / "mod.json").write_text(
+        json.dumps({"pages": [{"page": 1, "text": "NoHash"}]}),
+        encoding="utf-8",
+    )
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(official_verification, "DEFAULT_CORPUS_DIR", corpus_dir)
+    official_verification._PARSED_PDF_CACHE.clear()
+    parse_calls = []
+    monkeypatch.setattr(
+        official_verification,
+        "parse_pdf",
+        lambda p: (parse_calls.append(p), [{"page": 1, "text": f"v{len(parse_calls)}"}])[1],
+    )
+
+    assert official_verification._parse_pdf_cached(pdf_path) == [{"page": 1, "text": "v1"}]
+    assert len(parse_calls) == 1
+
+    # Modify PDF -> must reparse
+    pdf_path.write_bytes(b"%PDF-1.4\nv2-updated")
+    official_verification._PARSED_PDF_CACHE.clear()
+    assert official_verification._parse_pdf_cached(pdf_path) == [{"page": 1, "text": "v2"}]
+    assert len(parse_calls) == 2
+    saved = json.loads((parsed_dir / "mod.json").read_text(encoding="utf-8"))
+    assert saved["pdf_sha256"] == hashlib.sha256(b"%PDF-1.4\nv2-updated").hexdigest()

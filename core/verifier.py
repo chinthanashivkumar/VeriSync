@@ -1029,6 +1029,12 @@ def _is_ambiguous_or_incomplete_hit(aligned_clauses: List[str], hit_dates: Dict[
         return True
     if hit_dates["revised_exam_dates"]:
         return False
+    non_pub_dates = hit_dates.get("all_text_dates", set()) - hit_dates.get("publication_dates", set())
+    if non_pub_dates and any(
+        "academic calendar" in c.lower() or "last working day" in c.lower()
+        for c in aligned_clauses
+    ):
+        return False
     return any(_AMBIGUOUS_CLAUSE_RE.search(c) for c in aligned_clauses)
 
 
@@ -1720,6 +1726,15 @@ def _is_contradiction_grounded(
     if _issuer_conflicts(claim.get("issuer"), matched_hit):
         return False
     if _exams_conflict(claim.get("exam"), hit_text):
+        return False
+
+    claim_scope_text = f"{claim.get('exam') or ''} {claim.get('raw_text') or ''}".lower()
+    hit_low = hit_text.lower()
+    if (
+        ("all ug" in claim_scope_text or "last working day" in claim_scope_text or "academic calendar" in claim_scope_text)
+        and ("time table" in hit_low or "timetable" in hit_low)
+        and ("last working day" not in hit_low and "academic calendar" not in hit_low)
+    ):
         return False
 
     claim_circ = str(claim.get("circular_no") or "").strip() or None
